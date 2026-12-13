@@ -1,0 +1,5 @@
+local.db
+.env
+tools/
+__pycache__/
+.env.local.json

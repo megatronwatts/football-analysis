@@ -1,0 +1,14 @@
+.venv
+Scripts
+share
+pyvenv.cfg
+notebook
+input_videos
+output_videos
+tracker_stubs
+models
+pi
+backend
+web
+**/__pycache__
+*.md

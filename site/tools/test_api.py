@@ -1,0 +1,88 @@
+"""API checks on a throwaway SQLite database:  python site/tools/test_api.py"""
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+tmp = tempfile.mkdtemp()
+os.environ.update(SQLITE_PATH=os.path.join(tmp, "t.db"), SESSION_SECRET="s" * 40, VIEW_SECRET="v" * 40,
+                  WORKER_TOKEN="w" * 40, ADMIN_TOKEN="a" * 40, LOCAL_WORKER_URL="http://127.0.0.1:9")  # nothing listens on :9
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "api"))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+import _security as sec  # noqa: E402
+import index  # noqa: E402
+
+c = TestClient(index.app)
+results = []
+
+
+def check(name, cond):
+    results.append((name, bool(cond)))
+    print(("PASS " if cond else "FAIL ") + name)
+
+
+def auth(tok):
+    return {"Authorization": "Bearer " + tok}
+
+
+check("health", c.get("/api/health").json()["ok"])
+check("signup rejects bad email", c.post("/api/signup", json={"email": "nope", "password": "12345678"}).status_code == 400)
+check("signup rejects short password", c.post("/api/signup", json={"email": "a@b.co", "password": "123"}).status_code == 400)
+r = c.post("/api/signup", json={"email": "Alice@Example.com", "password": "alicepass1"})
+check("signup ok", r.status_code == 200 and r.json()["email"] == "alice@example.com")
+alice = r.json()["token"]
+check("duplicate email refused", c.post("/api/signup", json={"email": "alice@example.com", "password": "x" * 8}).status_code == 409)
+check("login wrong password", c.post("/api/login", json={"email": "alice@example.com", "password": "wrongpass"}).status_code == 401)
+check("login unknown email", c.post("/api/login", json={"email": "who@example.com", "password": "wrongpass"}).status_code == 401)
+check("login ok (case-insensitive email)", c.post("/api/login", json={"email": "ALICE@example.com", "password": "alicepass1"}).status_code == 200)
+check("me needs login", c.get("/api/me").status_code == 401)
+check("forged session refused", c.get("/api/me", headers=auth(sec.sign({"kind": "session", "uid": "x", "exp": 9e9}, "wrong"))).status_code == 401)
+check("me ok, no devices", c.get("/api/me", headers=auth(alice)).json()["devices"] == [])
+
+check("admin needs token", c.post("/api/admin/devices", json={}).status_code == 401)
+r = c.post("/api/admin/devices", json={"device_id": "pitch-01", "name": "Box"}, headers={"X-Admin-Token": "a" * 40})
+check("admin creates device", r.status_code == 200 and r.json()["device_id"] == "pitch-01")
+code = r.json()["secret"]
+
+r = c.get("/api/device/endpoint", headers={"X-Device-Id": "pitch-01", "X-Device-Secret": "bad"})
+check("pi with wrong secret refused", r.status_code == 401)
+r = c.get("/api/device/endpoint", headers={"X-Device-Id": "pitch-01", "X-Device-Secret": code})
+check("pi before registration -> unregistered", r.json().get("status") == "unregistered")
+
+check("claim with wrong code refused", c.post("/api/devices/claim", json={"device_id": "pitch-01", "secret": "nope"}, headers=auth(alice)).status_code == 400)
+r = c.post("/api/devices/claim", json={"device_id": "pitch-01", "secret": code, "name": "Living room"}, headers=auth(alice))
+check("claim ok", r.status_code == 200 and r.json()["devices"][0]["name"] == "Living room")
+
+bob = c.post("/api/signup", json={"email": "bob@example.com", "password": "bobpass12"}).json()["token"]
+check("other account cannot claim it", c.post("/api/devices/claim", json={"device_id": "pitch-01", "secret": code}, headers=auth(bob)).status_code == 409)
+check("other account cannot open it", c.get("/api/devices/pitch-01/session", headers=auth(bob)).status_code == 404)
+check("other account cannot list its matches", c.get("/api/devices/pitch-01/matches", headers=auth(bob)).status_code == 404)
+
+r = c.get("/api/devices/pitch-01/session", headers=auth(alice))
+check("owner session: worker down -> starting, no URLs", r.json()["status"] == "starting" and "state_url" not in r.json())
+r = c.get("/api/device/endpoint", headers={"X-Device-Id": "pitch-01", "X-Device-Secret": code})
+check("pi after registration -> waits for worker", r.json().get("status") == "starting")
+
+summary = {"device_id": "pitch-01", "score": [2, 1], "minute": "90+2'", "events": [{"event": "goal", "team": "home", "minute": "12'"}],
+           "stats": {"possession_pct": {"home": 55, "away": 45}}}
+check("results need worker token", c.post("/api/device/results", json=summary, headers={"X-Worker-Token": "bad"}).status_code == 401)
+r = c.post("/api/device/results", json=summary, headers={"X-Worker-Token": "w" * 40})
+check("results saved", r.status_code == 200)
+mid = r.json()["saved"]
+lst = c.get("/api/devices/pitch-01/matches", headers=auth(alice)).json()
+check("owner lists the match", len(lst) == 1 and lst[0]["score"] == "2-1")
+m = c.get(f"/api/matches/{mid}", headers=auth(alice)).json()
+check("owner opens the match", m["score"] == [2, 1] and m["stats"]["possession_pct"]["home"] == 55)
+check("other account cannot open the match", c.get(f"/api/matches/{mid}", headers=auth(bob)).status_code == 404)
+
+check("owner removes device", c.delete("/api/devices/pitch-01", headers=auth(alice)).status_code == 200)
+check("device list empty again", c.get("/api/me", headers=auth(alice)).json()["devices"] == [])
+check("bob can claim it after removal", c.post("/api/devices/claim", json={"device_id": "pitch-01", "secret": code}, headers=auth(bob)).status_code == 200)
+
+check("new owner does not see the old owner's matches", c.get("/api/devices/pitch-01/matches", headers=auth(bob)).json() == [])
+
+bad = [n for n, ok in results if not ok]
+print(f"\n{len(results) - len(bad)}/{len(results)} passed" + (f"; FAILED: {bad}" if bad else ""))
+sys.exit(1 if bad else 0)

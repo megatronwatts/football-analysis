@@ -1,0 +1,397 @@
+"""RunPod GPU worker.
+
+Pi --(WebSocket, JPEG frames)--> /ingest
+    -> YOLO tracking on every frame        -> annotated MJPEG at /stream.mjpg
+    -> scoreboard OCR + minimap (no AI image model) -> goals / periods / full time at /events and /state
+
+Run:  uvicorn gpu.worker:app --host 0.0.0.0 --port 8000
+"""
+import asyncio
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from analytics import AttackDirection  # noqa: E402
+from match_clock import MatchTracker  # noqa: E402
+from match_stats import MatchStats  # noqa: E402
+from minimap import read_minimap  # noqa: E402
+from minimap_tracker import MinimapTracker  # noqa: E402
+from scoreboard_ocr import ScoreboardReader  # noqa: E402
+
+YOLO_PATH = os.environ.get("YOLO_PATH", str(ROOT / "best.pt"))
+ANNOTATED_STREAM = os.environ.get("ANNOTATED_STREAM", "1") == "1"            # 0 = send data only, no video out of the pod
+WORKER_TOKEN = os.environ.get("WORKER_TOKEN", "")
+RESULTS_URL = os.environ.get("RESULTS_URL", "")              # backend endpoint that stores the match summary before the pod stops
+FULL_TIME_STOP_SECONDS = float(os.environ.get("FULL_TIME_STOP_SECONDS", "300"))  # stop the pod this long after full time; 0 disables
+OCR_EVERY = float(os.environ.get("OCR_EVERY", "0.5"))        # seconds between scoreboard reads (~5 ms each on CPU)
+JPEG_QUALITY = int(os.environ.get("OUT_JPEG_QUALITY", "75"))
+YOLO_CONF = float(os.environ.get("YOLO_CONF", "0.3"))        # 0.1 picks up crowd/staff as referees on game footage
+DEVICE = os.environ.get("YOLO_DEVICE", "0")                  # "0" = first CUDA GPU, "cpu" for testing
+YOLO_ENABLED = os.environ.get("YOLO_ENABLED", "1") == "1"    # 0 = no YOLO: all stats still work (they come from the minimap)
+ANALYTICS_HZ = float(os.environ.get("ANALYTICS_HZ", "10"))   # minimap tracking + stats updates per second
+VIEW_SECRET = os.environ.get("VIEW_SECRET", "")              # set by the API server; empty = viewer URLs are open (local testing)
+DEVICE_ID = os.environ.get("DEVICE_ID", "")                  # which device this pod serves (tags the saved summary)
+
+app = FastAPI()
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+
+class Shared:
+    """Latest-frame slots shared between the async server and the worker threads."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.raw = None            # latest decoded frame (BGR)
+        self.raw_id = 0
+        self.annotated = None      # latest annotated JPEG bytes
+        self.last_frame_at = 0.0
+        self.started_at = None     # monotonic time of first frame (video clock for events)
+        self.event_queue = []      # events not yet pushed to websocket clients
+        self.stats = None          # MatchStats (owned by analytics_loop)
+        self.mm_tracker = None
+        self.full_time_at = None
+        self.results_sent = False
+        self.hud = False           # minimap currently visible (set by the tracking loop)
+        self.scoreboard = None     # latest scoreboard reading
+        self.active = False        # match tracker says live play (analysis on)
+        self.period_changes = 0    # bumped at each period start (attack direction resets)
+        self.state = {"ready": False, "stream_live": False, "players": 0, "referees": 0,
+                      "ball": None, "players_xy": [], "score": None, "clock": None,
+                      "minute": None, "added": None, "events": [], "fps": 0.0,
+                      "play_state": "stopped", "phase": "pre_match", "period": 0, "period_name": None, "analysis_active": False,
+                      "possession": None, "pressure": 0.0, "shot_likelihood": None, "stats": None,
+                      "minimap": {"home": [], "away": [], "ball": None}, "home_attacks_right": None}
+
+
+S = Shared()
+event_clients: set = set()
+
+
+def view_ok(vt):
+    """Viewer token from the API server: base64url(json{dev, exp}).base64url(hmac-sha256) signed with VIEW_SECRET."""
+    if not VIEW_SECRET:
+        return True
+    import base64
+    import hashlib
+    import hmac
+    import json as _json
+    try:
+        body, sig = vt.split(".")
+        good = base64.urlsafe_b64encode(hmac.new(VIEW_SECRET.encode(), body.encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
+        if not hmac.compare_digest(sig, good):
+            return False
+        p = _json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+    except Exception:
+        return False
+    return p.get("kind") == "view" and p.get("exp", 0) > time.time() and (not DEVICE_ID or p.get("dev") == DEVICE_ID)
+
+
+def need_view(vt):
+    if not view_ok(vt):
+        raise HTTPException(401, "view token missing or expired")
+
+
+def fmt(t):
+    return f"{int(t // 3600):02d}:{int(t % 3600 // 60):02d}:{int(t % 60):02d}"
+
+
+MATCH_KEYS = ("phase", "period", "period_name", "analysis_active", "score", "clock", "minute", "added")
+
+
+def match_loop():
+    """Scoreboard OCR + minimap -> goals, periods, full time. Own thread, so a slow YOLO never delays it."""
+    match, reader = MatchTracker(), ScoreboardReader()
+    last_id = 0
+    while True:
+        time.sleep(OCR_EVERY)
+        with S.lock:
+            frame, fid = S.raw, S.raw_id
+            live = time.time() - S.last_frame_at < 5
+        if frame is None or fid == last_id or not live:
+            continue
+        last_id = fid
+        hud = S.hud                                   # minimap visibility from analytics_loop (no second read)
+        reading = reader.read(frame)
+        new_events = match.update(time.monotonic(), hud, reading)
+        for e in new_events:
+            e["time"] = round(e["time"] - (S.started_at or 0), 1)   # seconds since the stream began
+            e["timestamp"] = fmt(e["time"])
+        snap = match.snapshot()
+        with S.lock:
+            S.scoreboard = reading
+            S.active = snap["analysis_active"]
+            if any(e["event"] == "period_start" for e in new_events):
+                S.period_changes += 1                               # teams change ends every period
+            S.state.update(**{k: snap[k] for k in MATCH_KEYS})
+            S.state["events"] += new_events
+            S.event_queue += new_events
+            if match.phase == "full_time" and S.full_time_at is None:
+                S.full_time_at = time.time()
+
+
+def analytics_loop():
+    """Minimap -> tracked players (ids, velocities) -> possession, pressure, pressing, shape, passes, momentum.
+    CPU only (~5-10 ms per update), independent of YOLO."""
+    period = AttackDirection()
+    track, stats = MinimapTracker(), MatchStats()
+    S.mm_tracker, S.stats = track, stats
+    seen_changes, last_id = 0, 0
+    while True:
+        time.sleep(1.0 / ANALYTICS_HZ)
+        with S.lock:
+            frame, fid, active, changes = S.raw, S.raw_id, S.active, S.period_changes
+        if frame is None or fid == last_id:
+            continue
+        last_id = fid
+        if changes != seen_changes:                  # new period: teams swap ends, track ids restart
+            seen_changes = changes
+            period.reset()
+            track.reset()
+        mm = read_minimap(frame)
+        t = time.monotonic()
+        if mm["visible"]:
+            period.update(mm)
+        if not (active and mm["visible"]):
+            with S.lock:
+                S.hud = mm["visible"]
+                S.state.update(play_state="playing" if mm["visible"] else "stopped")
+            continue
+        tr = track.update(t, mm)
+        har = period.attacks_right("home")
+        new = stats.update(t, tr, har)
+        for e in new:
+            e["time"] = round(e["time"] - (S.started_at or 0), 1)
+            e["timestamp"] = fmt(e["time"])
+        snap = stats.snapshot
+        public = [e for e in new if e["event"] not in ("pass", "turnover")]   # frequent ones go into the totals only
+        with S.lock:
+            S.hud = True
+            S.state.update(play_state="playing", possession=snap["possession"], pressure=snap["pressure_on_ball"],
+                           shot_likelihood=snap["shot_likelihood"], home_attacks_right=har,
+                           stats={k: snap[k] for k in ("ball_zone", "nearest_defender_m", "pressing", "shape",
+                                                       "momentum", "players_tracked", "carrier_id")},
+                           minimap={team: [{"id": p["id"], "x": round(float(p["pos"][0]), 1), "y": round(float(p["pos"][1]), 1),
+                                            "vx": round(float(p["vel"][0]), 1), "vy": round(float(p["vel"][1]), 1)}
+                                           for p in tr[team]] for team in ("home", "away")}
+                           | {"ball": None if tr["ball"] is None else [round(float(v), 1) for v in tr["ball"]],
+                              "units": "metres"})
+            S.state["events"] += public
+            S.event_queue += public
+
+
+def tracking_loop():
+    """YOLO boxes on the broadcast picture, only for the annotated video stream (stats do not need it)."""
+    tracker = None
+    if YOLO_ENABLED:
+        from trackers import Tracker
+        device = DEVICE if DEVICE == "cpu" else int(DEVICE)
+        tracker = Tracker(YOLO_PATH, device=device, conf=YOLO_CONF)
+    S.state["ready"] = True
+    last_id, frames, t0 = 0, 0, time.time()
+    while True:
+        with S.lock:
+            frame, fid, active = S.raw, S.raw_id, S.active and S.hud
+        if frame is None or fid == last_id:
+            time.sleep(0.005)
+            continue
+        last_id = fid
+        ball, players_xy, tracks = None, [], None
+        if active and tracker is not None:
+            tracks = tracker.track_frame(frame)
+            for b in tracks["ball"].values():
+                x1, y1, x2, y2 = b["bbox"]
+                ball = [(x1 + x2) / 2, (y1 + y2) / 2]
+            players_xy = [[(p["bbox"][0] + p["bbox"][2]) / 2, p["bbox"][3]] for p in tracks["players"].values()]
+        jpg = None
+        if ANNOTATED_STREAM:
+            out = tracker.draw_frame(frame, tracks) if tracks else frame
+            ok, buf = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+            jpg = buf.tobytes() if ok else None
+        with S.lock:
+            if jpg:
+                S.annotated = jpg
+            S.state.update(players=len(tracks["players"]) if tracks else 0,
+                           referees=len(tracks["referees"]) if tracks else 0,
+                           ball=ball, players_xy=players_xy)
+        frames += 1
+        if time.time() - t0 >= 2:
+            S.state["fps"] = round(frames / (time.time() - t0), 1)
+            frames, t0 = 0, time.time()
+
+
+def match_summary():
+    with S.lock:
+        st = S.state
+        out = {"device_id": DEVICE_ID, "score": st["score"], "clock": st["clock"], "minute": st["minute"],
+               "events": list(st["events"])}
+        if S.stats is not None:
+            out["stats"] = S.stats.summary(S.mm_tracker)
+        return out
+
+
+def post_results():
+    """Send the match summary to the backend so it survives the pod stopping (the pod's memory is lost)."""
+    if not RESULTS_URL or S.results_sent:
+        return
+    import json as _json
+    import urllib.request
+    req = urllib.request.Request(RESULTS_URL, data=_json.dumps(match_summary()).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "X-Worker-Token": WORKER_TOKEN})
+    try:
+        urllib.request.urlopen(req, timeout=20).read()
+        S.results_sent = True
+    except Exception as e:
+        print("could not post results:", e, flush=True)
+
+
+def stop_pod():
+    """Stop this pod through the RunPod API (stops GPU billing; the volume is kept)."""
+    import urllib.request
+    pod_id, key = os.environ.get("RUNPOD_POD_ID"), os.environ.get("RUNPOD_API_KEY")
+    if not pod_id or not key:
+        print("idle, but RUNPOD_POD_ID / RUNPOD_API_KEY not set; cannot stop pod", flush=True)
+        return
+    req = urllib.request.Request(f"https://rest.runpod.io/v1/pods/{pod_id}/stop", method="POST",
+                                 headers={"Authorization": f"Bearer {key}"})
+    urllib.request.urlopen(req, timeout=20).read()
+
+
+def idle_watchdog():
+    """Spin down when the Pi stops streaming (or never started) for IDLE_STOP_SECONDS."""
+    idle_limit = float(os.environ.get("IDLE_STOP_SECONDS", "120"))
+    first_frame_limit = float(os.environ.get("FIRST_FRAME_TIMEOUT", "900"))
+    booted = time.time()
+    while True:
+        time.sleep(10)
+        if not S.state["ready"]:
+            booted = time.time()          # don't count model loading time
+            continue
+        if S.started_at is None:
+            idle = time.time() - booted > first_frame_limit
+        else:
+            idle = time.time() - S.last_frame_at > idle_limit
+        after_whistle = (FULL_TIME_STOP_SECONDS > 0 and S.full_time_at is not None
+                         and time.time() - S.full_time_at > FULL_TIME_STOP_SECONDS)
+        if after_whistle:
+            print("full time reached; stopping pod", flush=True)
+            post_results()
+            try:
+                stop_pod()
+            except Exception as e:
+                print("stop failed:", e, flush=True)
+            time.sleep(60)
+            continue
+        if idle and idle_limit > 0:
+            print("no stream; stopping pod", flush=True)
+            post_results()
+            try:
+                stop_pod()
+            except Exception as e:
+                print("stop failed:", e, flush=True)
+            time.sleep(60)
+
+
+async def push_events():
+    while True:
+        await asyncio.sleep(0.5)
+        with S.lock:
+            pending, S.event_queue = S.event_queue, []
+        for e in pending:
+            for ws in list(event_clients):
+                try:
+                    await ws.send_json(e)
+                except Exception:
+                    event_clients.discard(ws)
+
+
+@app.on_event("startup")
+async def startup():
+    threading.Thread(target=tracking_loop, daemon=True).start()
+    threading.Thread(target=match_loop, daemon=True).start()
+    threading.Thread(target=analytics_loop, daemon=True).start()
+    threading.Thread(target=idle_watchdog, daemon=True).start()
+    asyncio.create_task(push_events())
+
+
+def stream_live():
+    return time.time() - S.last_frame_at < 5
+
+
+@app.get("/health")
+def health():
+    return {"ok": True, "ready": S.state["ready"], "stream_live": stream_live()}
+
+
+@app.get("/summary")
+def summary(vt: str = Query("")):
+    need_view(vt)
+    return JSONResponse(match_summary())
+
+
+@app.get("/state")
+def state(vt: str = Query("")):
+    need_view(vt)
+    S.state["stream_live"] = stream_live()
+    return JSONResponse(S.state)
+
+
+@app.websocket("/ingest")
+async def ingest(ws: WebSocket, token: str = Query("")):
+    if WORKER_TOKEN and token != WORKER_TOKEN:
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    try:
+        while True:
+            data = await ws.receive_bytes()
+            frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+            if frame is None:
+                continue
+            with S.lock:
+                if S.started_at is None:
+                    S.started_at = time.monotonic()
+                S.raw, S.last_frame_at = frame, time.time()
+                S.raw_id += 1
+    except WebSocketDisconnect:
+        pass
+
+
+@app.websocket("/events")
+async def events(ws: WebSocket, vt: str = Query("")):
+    if not view_ok(vt):
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    event_clients.add(ws)
+    await ws.send_json({"event": "hello", "history": S.state["events"]})
+    try:
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        event_clients.discard(ws)
+
+
+@app.get("/stream.mjpg")
+async def stream(vt: str = Query("")):
+    need_view(vt)
+    async def gen():
+        last = None
+        while True:
+            jpg = S.annotated
+            if jpg is not None and jpg is not last:
+                last = jpg
+                yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                       + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
+            await asyncio.sleep(0.03)
+    return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame")

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matchboard · live match data</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<!-- Sign in / create account -->
+<section id="auth-view" class="login" hidden>
+  <form id="auth-form" class="login-card" autocomplete="on">
+    <div class="brand">Matchboard</div>
+    <p class="muted">Live match data from your console, on any screen.</p>
+    <div class="tabs" role="tablist">
+      <button type="button" id="tab-login" class="on" role="tab">Sign in</button>
+      <button type="button" id="tab-signup" role="tab">Create account</button>
+    </div>
+    <label>Email <input id="email" type="email" name="email" autocomplete="email" required></label>
+    <label>Password <input id="password" type="password" name="password" autocomplete="current-password" required minlength="8"></label>
+    <button type="submit" id="auth-btn">Sign in</button>
+    <p id="auth-error" class="error" role="alert"></p>
+  </form>
+</section>
+
+<!-- Top bar (signed in) -->
+<header id="topbar" class="topbar" hidden>
+  <button id="back" class="ghost back" hidden>← Devices</button>
+  <div class="brand">Matchboard</div>
+  <div class="status"><span id="dot" class="dot"></span><span id="conn"></span></div>
+  <div class="who"><span id="who"></span><button id="logout" class="ghost">Sign out</button></div>
+</header>
+
+<!-- My devices -->
+<section id="devices-view" class="page" hidden>
+  <section class="card">
+    <h2>My devices</h2>
+    <div id="devices" class="devices-list"></div>
+  </section>
+  <section class="card">
+    <h2>Register a device</h2>
+    <p class="muted">Use the device ID and pairing code on the card that came with your box.</p>
+    <form id="claim-form" class="claim-form">
+      <label>Device ID <input id="claim-id" required spellcheck="false" autocomplete="off"></label>
+      <label>Pairing code <input id="claim-secret" required spellcheck="false" autocomplete="off"></label>
+      <label>Name (optional) <input id="claim-name" placeholder="Living room PS5" maxlength="60"></label>
+      <button type="submit">Register</button>
+    </form>
+    <p id="claim-msg" class="error" role="alert"></p>
+  </section>
+</section>
+
+<!-- Live dashboard for one device -->
+<section id="live-view" hidden>
+  <main class="grid">
+    <section class="card scoreboard">
+      <div class="team home"><span class="swatch home"></span>Home</div>
+      <div class="score" id="score">– : –</div>
+      <div class="team away">Away<span class="swatch away"></span></div>
+      <div class="meta"><span id="minute" class="pill">–</span><span id="period" class="muted"></span><span id="phase" class="pill subtle"></span></div>
+    </section>
+
+    <section class="card video-card">
+      <div class="card-head"><h2>Live picture</h2><label class="toggle"><input type="checkbox" id="video-on" checked> show</label></div>
+      <div class="video-wrap"><img id="video" alt="Live match picture"><div id="video-empty" class="empty">No picture yet</div></div>
+    </section>
+
+    <section class="card pitch-card">
+      <div class="card-head"><h2>Live positions</h2><span class="muted" id="attack-dir"></span></div>
+      <canvas id="pitch" width="1050" height="680" aria-label="Pitch with live player positions"></canvas>
+      <div class="legend"><span><i class="swatch home"></i>Home</span><span><i class="swatch away tri"></i>Away</span><span><i class="swatch ball"></i>Ball</span><span><i class="ring"></i>On the ball</span></div>
+    </section>
+
+    <section class="card live">
+      <h2>Right now</h2>
+      <div class="kv"><span>Possession</span><b id="poss">–</b></div>
+      <div class="kv"><span>Ball in</span><b id="zone">–</b></div>
+      <div class="kv"><span>Pressure on the ball</span><b id="pressure">–</b></div>
+      <div class="meter"><i id="pressure-bar"></i></div>
+      <div class="kv"><span>Nearest defender</span><b id="nearest">–</b></div>
+      <div class="kv"><span>Shot chance (rule model)</span><b id="shot">–</b></div>
+      <div class="kv"><span>Pressing within 15 m · home / away</span><b id="pressing">–</b></div>
+      <h3>Momentum</h3>
+      <div class="momentum"><span class="lab">Away</span><div class="track"><i id="mom-bar"></i><b class="mid"></b></div><span class="lab">Home</span></div>
+      <canvas id="mom-chart" width="600" height="120" aria-label="Momentum over the last minutes"></canvas>
+    </section>
+
+    <section class="card shape">
+      <h2>Team shape <span class="muted">(metres)</span></h2>
+      <table><thead><tr><th></th><th>Home</th><th>Away</th></tr></thead><tbody id="shape-body"></tbody></table>
+    </section>
+
+    <section class="card totals">
+      <div class="card-head"><h2>Match totals</h2><span class="muted" id="totals-note"></span></div>
+      <div id="totals"></div>
+    </section>
+
+    <section class="card events">
+      <h2>Events</h2>
+      <ul id="events"></ul>
+    </section>
+
+    <section class="card history">
+      <div class="card-head"><h2>Past matches</h2><button id="refresh-history" class="ghost">Refresh</button></div>
+      <ul id="history"></ul>
+    </section>
+  </main>
+  <p class="foot muted">Positions and tactical numbers come from the in-game minimap (markers are ~4 m wide): good for trends and comparing the two teams, not exact measurements.</p>
+</section>
+
+<dialog id="match-dialog"><form method="dialog"><button class="ghost close">Close</button></form><div id="match-detail"></div></dialog>
+
+<script src="/app.js"></script>
+</body>
+</html>

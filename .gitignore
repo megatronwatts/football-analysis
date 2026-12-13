@@ -1,0 +1,40 @@
+# Python environment (the project root is itself a virtualenv)
+.venv/
+venv/
+/Scripts/
+/Lib/
+/Include/
+/share/
+pyvenv.cfg
+__pycache__/
+*.py[cod]
+
+# Video
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+input_videos/
+output_videos/
+
+# Secrets and local state
+.env
+.env.*
+!.env.example
+secrets.json
+backend/devices.json
+backend/results/
+*.db
+
+# Pi configs (the example holds placeholders only)
+pi/config*.json
+!pi/config.example.json
+pi/wheelhouse/
+
+# Node and Next.js
+node_modules/
+.next/
+.vercel/
+*.tsbuildinfo
+next-env.d.ts

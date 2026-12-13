@@ -1,0 +1,14 @@
+{
+  "backend_url": "https://your-site.vercel.app",
+  "device_id": "pitch-01",
+  "device_secret": "PAIRING CODE FROM python site/tools/new_device.py",
+  "source": "0",
+  "width": 1280,
+  "height": 720,
+  "fps": 15,
+  "jpeg_quality": 70,
+  "local_port": 8090,
+  "mirror_urls": [],
+  "signal_start_after_s": 5,
+  "signal_lost_after_s": 20
+}
