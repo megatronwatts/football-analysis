@@ -1,5 +1,5 @@
 {
-  "backend_url": "https://your-site.vercel.app",
+  "backend_url": "https://your-api.onrender.com",
   "device_id": "pitch-01",
   "device_secret": "PAIRING CODE FROM python site/tools/new_device.py",
   "source": "0",

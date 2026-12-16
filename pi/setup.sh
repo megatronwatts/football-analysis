@@ -29,6 +29,27 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 UNIT
+# First-time Wi-Fi setup: when the box has no network for ~45 s it opens its own hotspot "FastBox-<last 4 of the
+# box id>" (password = the pairing code on the label) with a setup page. Needs root to control NetworkManager.
+sudo mkdir -p /etc/NetworkManager/dnsmasq-shared.d
+# every name resolves to the box while the hotspot is up, so a phone's sign-in prompt opens the setup page
+echo "address=/#/10.42.0.1" | sudo tee /etc/NetworkManager/dnsmasq-shared.d/fastbox-portal.conf >/dev/null
+sudo tee /etc/systemd/system/football-portal.service >/dev/null <<UNIT
+[Unit]
+Description=FastBox Wi-Fi setup portal
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+WorkingDirectory=$(pwd)
+ExecStart=$(pwd)/.venv/bin/python portal.py run
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
 sudo systemctl daemon-reload
-sudo systemctl enable football-stream.service
-echo "Edit pi/config.json (backend_url, device_token), then: sudo systemctl start football-stream"
+sudo systemctl enable football-stream.service football-portal.service
+echo "Edit pi/config.json: backend_url (your API's https URL), device_id and device_secret (from the box's label)."
+echo "Then: sudo systemctl start football-portal football-stream"

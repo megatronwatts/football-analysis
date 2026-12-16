@@ -147,8 +147,12 @@ export default function Setup() {
           </p>
           <ol className="steps">
             <li>Plug the box into power and wait about a minute.</li>
-            <li>On your phone or laptop, open Wi-Fi settings and join the box’s network.</li>
-            <li>The box’s setup page opens. Choose your home Wi-Fi and enter its password.</li>
+            <li>
+              On your phone, open Wi-Fi settings and join the network called <b>FastBox-{id.trim().slice(-4) || "xxxx"}</b>.
+              Its password is the pairing code on the label. It appears after the box has been on for about a minute
+              with no Wi-Fi.
+            </li>
+            <li>The box’s setup page opens by itself (or go to any web address). Choose your home Wi-Fi and enter its password.</li>
             <li>Rejoin your normal Wi-Fi, then come back to this page. It remembers where you were.</li>
           </ol>
           <button className="btn primary block" onClick={() => { setOnline(false); setAttempt((n) => n + 1); setStep(3); }}>
