@@ -19,6 +19,7 @@ input_videos/
 output_videos/
 
 # Secrets and local state
+demo/.state/
 .env
 .env.*
 !.env.example

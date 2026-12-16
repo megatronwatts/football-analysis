@@ -4,6 +4,7 @@ Tables (also in site/schema.sql for the Supabase SQL editor):
   users    id, email, pw_salt, pw_hash, created
   devices  id (device id printed on the Pi), secret_salt, secret_hash, owner_id, name, pod_id, created
   matches  id, device_id, owner_id, created, score, summary (JSON text)
+Columns added later (live_until, last_seen, signal, users.name) are applied by MIGRATIONS on first use.
 Ids are generated in Python (no autoincrement differences between the two databases).
 """
 import json
@@ -29,6 +30,14 @@ SCHEMA = [
         score TEXT, summary TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS devices_owner ON devices(owner_id)",
     "CREATE INDEX IF NOT EXISTS matches_device ON matches(device_id, created)",
+]
+
+# Run once per process, each ignored if it fails because the column is already there (works on SQLite and Postgres).
+MIGRATIONS = [
+    "ALTER TABLE devices ADD COLUMN live_until BIGINT NOT NULL DEFAULT 0",   # Go Live pressed: pod allowed until
+    "ALTER TABLE devices ADD COLUMN last_seen BIGINT NOT NULL DEFAULT 0",    # last heartbeat from the box
+    "ALTER TABLE devices ADD COLUMN signal INTEGER NOT NULL DEFAULT 0",      # box sees a video picture
+    "ALTER TABLE users ADD COLUMN name TEXT NOT NULL DEFAULT ''",
 ]
 
 _lock = threading.Lock()
@@ -65,6 +74,11 @@ def run(q, args=()):
                 if not _ready:
                     for s in SCHEMA:
                         c.execute(s)
+                    for m in MIGRATIONS:
+                        try:
+                            c.execute(m)
+                        except Exception:
+                            pass                     # already applied
                     _ready = True
                 cur = c.execute(_sql(q), args)
                 rows = cur.fetchall() if cur.description else []
@@ -106,13 +120,22 @@ def create_user(email, salt, pw_hash):
     return uid
 
 
+def set_password(uid, salt, pw_hash):
+    run("UPDATE users SET pw_salt = ?, pw_hash = ? WHERE id = ?", (salt, pw_hash, uid))
+
+
+def set_name(uid, name):
+    run("UPDATE users SET name = ? WHERE id = ?", (name, uid))
+
+
 # ---- devices ---------------------------------------------------------------------------------------
 def device(did):
     return one("SELECT * FROM devices WHERE id = ?", (did,))
 
 
 def devices_of(uid):
-    return run("SELECT id, name, pod_id, created FROM devices WHERE owner_id = ? ORDER BY created", (uid,))
+    return run("SELECT id, name, pod_id, created, live_until, last_seen, signal FROM devices WHERE owner_id = ? ORDER BY created",
+               (uid,))
 
 
 def create_device(did, salt, secret_hash, name=""):
@@ -122,6 +145,14 @@ def create_device(did, salt, secret_hash, name=""):
 
 def set_owner(did, uid, name):
     run("UPDATE devices SET owner_id = ?, name = ? WHERE id = ?", (uid, name, did))
+
+
+def touch_device(did, signal):
+    run("UPDATE devices SET last_seen = ?, signal = ? WHERE id = ?", (now(), 1 if signal else 0, did))
+
+
+def set_live(did, until):
+    run("UPDATE devices SET live_until = ? WHERE id = ?", (until, did))
 
 
 def set_pod(did, pod_id):

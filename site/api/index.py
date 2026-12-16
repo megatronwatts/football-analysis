@@ -1,21 +1,30 @@
 """Matchboard API (Vercel Python function; also runs locally with uvicorn).
 
-Users:   POST /api/signup, /api/login -> session token;  GET /api/me
+Users:   POST /api/signup, /api/login -> session token;  GET/PUT /api/me
+         POST /api/password/forgot, /api/password/reset  (emailed one-hour link)
 Devices: POST /api/devices/claim (device id + secret from the box), DELETE /api/devices/{id}
-Live:    GET /api/devices/{id}/session -> short-lived URLs on that device's GPU pod; POST /api/devices/{id}/stop
+Live:    POST /api/devices/{id}/golive -> starts this user's pod;  GET /api/devices/{id}/session -> short-lived
+         URLs on the pod;  POST /api/devices/{id}/stop -> the worker saves the summary, then the pod stops
 History: GET /api/devices/{id}/matches, GET /api/matches/{id}
-Pi:      GET /api/device/endpoint   (headers X-Device-Id, X-Device-Secret) -> starts the pod, returns ws URL
-Pod:     POST /api/device/results   (header X-Worker-Token) -> stores the final match summary
+Pi:      POST /api/device/heartbeat (headers X-Device-Id, X-Device-Secret) every ~20 s: online + picture seen
+         GET  /api/device/endpoint -> the pod's ws URL once Go Live was pressed (otherwise status "idle")
+Pod:     POST /api/device/results, /api/device/done (header X-Worker-Token, one token per device)
 Admin:   POST /api/admin/devices     (header X-Admin-Token) -> new device id + secret for a box
 
 Env (Vercel -> Settings -> Environment Variables):
   DATABASE_URL     Supabase Postgres connection string (transaction pooler); unset = local SQLite
-  SESSION_SECRET, VIEW_SECRET, WORKER_TOKEN, ADMIN_TOKEN   long random strings (see site/README.md)
+  SESSION_SECRET, VIEW_SECRET, WORKER_TOKEN_SECRET, ADMIN_TOKEN   long random strings (see site/README.md).
+                   Each pod gets its own token derived from WORKER_TOKEN_SECRET + the device id.
   RUNPOD_API_KEY, POD_IMAGE, GPU_TYPE (default RTX 4090), CLOUD_TYPE, DATA_CENTER_IDS, MAX_PODS, WORKER_ENV
-  PUBLIC_URL       this site's https URL (pods post results to PUBLIC_URL/api/device/results)
-  LOCAL_WORKER_URL testing: no RunPod, every device uses this worker
-  SESSION_HOURS    default 72
+                   The RunPod key stays here. Pods are never given it: they ask this API to stop them.
+  PUBLIC_URL       this API's https URL (pods call PUBLIC_URL/api/device/results and /done)
+  WEB_URL          the front end's URL (links in emails); LIVE_HOURS how long Go Live allows a pod (default 4)
+  LOCAL_PODS=1     demo: "pods" are worker subprocesses on this machine (see _localpods.py)
+  LOCAL_WORKER_URL testing: no RunPod, every device uses this one running worker
+  SESSION_HOURS    default 72;  mail options: see _mail.py
 """
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -29,13 +38,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import requests  # noqa: E402
 from fastapi import Depends, FastAPI, Header, HTTPException, Request  # noqa: E402
 
+import _mail as mail  # noqa: E402
 import _security as sec  # noqa: E402
 import _store as db  # noqa: E402
 
 E = os.environ.get
 SESSION_SECRET = E("SESSION_SECRET", "")
 VIEW_SECRET = E("VIEW_SECRET", "")
-WORKER_TOKEN = E("WORKER_TOKEN", "")
+WORKER_TOKEN_SECRET = E("WORKER_TOKEN_SECRET", "") or E("WORKER_TOKEN", "")   # WORKER_TOKEN = old name
 ADMIN_TOKEN = E("ADMIN_TOKEN", "")
 RUNPOD_API = "https://rest.runpod.io/v1"
 RUNPOD_KEY = E("RUNPOD_API_KEY", "")
@@ -47,14 +57,19 @@ MAX_PODS = int(E("MAX_PODS", "3"))
 WORKER_ENV = json.loads(E("WORKER_ENV", "{}") or "{}")
 WORKER_PORT = E("WORKER_PORT", "8000")
 LOCAL_WORKER_URL = E("LOCAL_WORKER_URL", "").rstrip("/")
+LOCAL_PODS = E("LOCAL_PODS") == "1"
+WEB_URL = E("WEB_URL", "http://localhost:3001").rstrip("/")
+LIVE_HOURS = float(E("LIVE_HOURS", "4"))
 PUBLIC_URL = E("PUBLIC_URL", "").rstrip("/")
 SESSION_HOURS = float(E("SESSION_HOURS", "72"))
 VIEW_MINUTES = 30
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 DEVICE_RE = re.compile(r"^[A-Za-z0-9_-]{3,40}$")
 
-if not (SESSION_SECRET and VIEW_SECRET and WORKER_TOKEN):
-    raise RuntimeError("set SESSION_SECRET, VIEW_SECRET and WORKER_TOKEN (see site/README.md)")
+if not (SESSION_SECRET and VIEW_SECRET and WORKER_TOKEN_SECRET):
+    raise RuntimeError("set SESSION_SECRET, VIEW_SECRET and WORKER_TOKEN_SECRET (see site/README.md)")
+if LOCAL_PODS:
+    import _localpods as localpods  # noqa: E402
 
 app = FastAPI(title="Matchboard API", docs_url=None, redoc_url=None)
 limiter = sec.Limiter()
@@ -94,6 +109,26 @@ def device_auth(request: Request, x_device_id: str = Header(""), x_device_secret
     return d
 
 
+def worker_token_for(did):
+    """One token per device: a leaked pod token can only act for that device, never for another user's."""
+    return sec.b64(hmac.new(WORKER_TOKEN_SECRET.encode(), b"worker:" + did.encode(), hashlib.sha256).digest())
+
+
+def worker_auth(token, did):
+    return bool(did) and secrets.compare_digest(token or "", worker_token_for(did))
+
+
+def public_device(d):
+    now = time.time()
+    online = now - d.get("last_seen", 0) < 60
+    return {"id": d["id"], "name": d["name"], "pod_id": d.get("pod_id"), "created": d["created"],
+            "online": online, "signal": online and bool(d.get("signal")), "live": d.get("live_until", 0) > now}
+
+
+def my_devices(uid):
+    return [public_device(d) for d in db.devices_of(uid)]
+
+
 def session_for(user):
     exp = int(time.time() + SESSION_HOURS * 3600)
     return {"token": sec.sign({"kind": "session", "uid": user["id"], "exp": exp}, SESSION_SECRET),
@@ -122,6 +157,8 @@ async def signup(request: Request):
         raise HTTPException(409, "an account with this email already exists")
     salt = sec.new_salt()
     uid = db.create_user(email, salt, sec.hash_secret(pw, salt))
+    if str(body.get("name", "")).strip():
+        db.set_name(uid, str(body["name"]).strip()[:60])
     limiter.failed("signup:" + client_ip(request))   # counts sign-ups too: max 8 per 5 min per address
     return session_for(db.user_by_id(uid))
 
@@ -143,7 +180,54 @@ async def login(request: Request):
 
 @app.get("/api/me")
 def me(user=Depends(current_user)):
-    return {"email": user["email"], "devices": db.devices_of(user["id"])}
+    return {"email": user["email"], "name": user.get("name", ""), "devices": my_devices(user["id"])}
+
+
+@app.put("/api/me")
+async def update_me(request: Request, user=Depends(current_user)):
+    body = await request.json()
+    db.set_name(user["id"], str(body.get("name", "")).strip()[:60])
+    return {"ok": True}
+
+
+def pw_tag(u):
+    """Ties a reset link to the current password, so using it once (or changing the password) kills it."""
+    return hashlib.sha256((SESSION_SECRET + u["pw_hash"]).encode()).hexdigest()[:16]
+
+
+@app.post("/api/password/forgot")
+async def forgot(request: Request):
+    """Always answers ok, so it cannot be used to find out who has an account."""
+    body = await request.json()
+    email, ip = str(body.get("email", "")).strip().lower(), client_ip(request)
+    if limiter.blocked("forgot:" + ip):
+        raise HTTPException(429, "too many requests; wait a few minutes")
+    limiter.failed("forgot:" + ip)                    # counts every request: 8 per 5 minutes per address
+    u = db.user_by_email(email) if EMAIL_RE.match(email) else None
+    if u:
+        token = sec.sign({"kind": "reset", "uid": u["id"], "tag": pw_tag(u), "exp": int(time.time() + 3600)}, SESSION_SECRET)
+        try:
+            mail.send(email, "Reset your FastBet password",
+                      f"Use this link within one hour to choose a new password:\n\n{WEB_URL}/reset?token={token}\n\n"
+                      "If you did not ask for this, ignore this email. Your password has not changed.")
+        except Exception as e:                        # a mail outage must not reveal whether the account exists
+            print("could not send reset email:", e, flush=True)
+    return {"ok": True}
+
+
+@app.post("/api/password/reset")
+async def reset_password(request: Request):
+    body = await request.json()
+    pw = str(body.get("password", ""))
+    if len(pw) < 8:
+        raise HTTPException(400, "password must be at least 8 characters")
+    p = sec.verify(str(body.get("token", "")), SESSION_SECRET)
+    u = db.user_by_id(p["uid"]) if p and p.get("kind") == "reset" else None
+    if not u or not secrets.compare_digest(p["tag"], pw_tag(u)):
+        raise HTTPException(400, "this link has expired or was already used; ask for a new one")
+    salt = sec.new_salt()
+    db.set_password(u["id"], salt, sec.hash_secret(pw, salt))
+    return session_for(db.user_by_id(u["id"]))
 
 
 # ---- devices -----------------------------------------------------------------------------------------
@@ -162,7 +246,7 @@ async def claim(request: Request, user=Depends(current_user)):
     if d["owner_id"] and d["owner_id"] != user["id"]:
         raise HTTPException(409, "this device is registered to another account")
     db.set_owner(did, user["id"], name or d["name"] or did)
-    return {"ok": True, "devices": db.devices_of(user["id"])}
+    return {"ok": True, "devices": my_devices(user["id"])}
 
 
 @app.delete("/api/devices/{device_id}")
@@ -188,14 +272,19 @@ def runpod(method, path, body=None):
     return r.json() if r.content else {}
 
 
+def worker_env(did):
+    """Everything a pod is told. No RunPod key: it asks this API to stop it (/api/device/done)."""
+    return {"WORKER_TOKEN": worker_token_for(did), "VIEW_SECRET": VIEW_SECRET, "DEVICE_ID": did,
+            "PORT": WORKER_PORT, "RESULTS_URL": f"{PUBLIC_URL}/api/device/results",
+            "DONE_URL": f"{PUBLIC_URL}/api/device/done"}
+
+
 def create_pod(did):
     if not POD_IMAGE:
         raise HTTPException(500, "POD_IMAGE is not set")
     if db.count_pods() >= MAX_PODS:
         raise HTTPException(429, f"pod limit reached ({MAX_PODS})")
-    env = {"WORKER_TOKEN": WORKER_TOKEN, "VIEW_SECRET": VIEW_SECRET, "DEVICE_ID": did,
-           "RUNPOD_API_KEY": RUNPOD_KEY, "PORT": WORKER_PORT,
-           "RESULTS_URL": f"{PUBLIC_URL}/api/device/results", **WORKER_ENV}
+    env = {**worker_env(did), **WORKER_ENV}
     body = {"name": f"matchboard-{did[:24]}", "imageName": POD_IMAGE, "gpuTypeIds": [GPU_TYPE],
             "gpuTypePriority": "custom", "gpuCount": 1, "cloudType": CLOUD_TYPE, "containerDiskInGb": 30,
             "volumeInGb": 0, "ports": [f"{WORKER_PORT}/http"], "env": env}
@@ -212,6 +301,8 @@ def create_pod(did):
 
 
 def worker_base(d):
+    if LOCAL_PODS:
+        return localpods.base(d["id"])
     if LOCAL_WORKER_URL:
         return LOCAL_WORKER_URL
     return f"https://{d['pod_id']}-{WORKER_PORT}.proxy.runpod.net" if d.get("pod_id") else None
@@ -226,6 +317,13 @@ def health_of(base):
 
 def pod_status(d, start=False):
     """-> none | stopped | starting | ready.  start=True: create or start the pod (the Pi asks for this)."""
+    if LOCAL_PODS:
+        if not localpods.alive(d["id"]):
+            if not start:
+                return "none"
+            localpods.start(d["id"], worker_env(d["id"]))
+            return "starting"
+        return health_of(localpods.base(d["id"]))
     if LOCAL_WORKER_URL:
         return health_of(LOCAL_WORKER_URL)
     pod_id = d.get("pod_id")
@@ -265,7 +363,8 @@ def pod_status(d, start=False):
 def live_session(d=Depends(owned_device)):
     """Where the browser reads this device's live data (URLs carry a 30-minute view pass)."""
     status = pod_status(d)
-    out = {"device_id": d["id"], "name": d["name"], "status": status}
+    out = {"device_id": d["id"], "name": d["name"], "status": status, **{k: v for k, v in public_device(d).items()
+           if k in ("online", "signal", "live")}}
     if status == "ready":
         exp = int(time.time() + VIEW_MINUTES * 60)
         vt = sec.sign({"kind": "view", "dev": d["id"], "exp": exp}, VIEW_SECRET)
@@ -275,12 +374,39 @@ def live_session(d=Depends(owned_device)):
     return out
 
 
+@app.post("/api/devices/{device_id}/golive")
+def golive(d=Depends(owned_device)):
+    """Go Live on the website: allow a pod for LIVE_HOURS and start it now, so it is warm when the box streams."""
+    db.set_live(d["id"], int(time.time() + LIVE_HOURS * 3600))
+    return {"status": pod_status(d, start=True), "live_hours": LIVE_HOURS}
+
+
+def halt_pod(d):
+    """Stop (not delete) this device's pod. The pod's memory is gone after this, so save the summary first."""
+    db.set_live(d["id"], 0)
+    if LOCAL_PODS:
+        localpods.stop(d["id"])
+        return "stopped"
+    if LOCAL_WORKER_URL or not d.get("pod_id"):
+        return "nothing to stop"
+    try:
+        runpod("POST", f"/pods/{d['pod_id']}/stop")
+    except PodGone:
+        db.set_pod(d["id"], None)
+    return "stopping"
+
+
 @app.post("/api/devices/{device_id}/stop")
 def stop(d=Depends(owned_device)):
-    if LOCAL_WORKER_URL or not d.get("pod_id"):
-        return {"status": "nothing to stop"}
-    runpod("POST", f"/pods/{d['pod_id']}/stop")
-    return {"status": "stopping"}
+    """End stream: the worker saves the match summary (its memory is lost when the pod stops), then the pod stops."""
+    saved = False
+    if pod_status(d) == "ready":                       # a pod still starting has no match to save
+        try:
+            r = requests.post(worker_base(d) + "/finish", timeout=45, headers={"X-Worker-Token": worker_token_for(d["id"])})
+            saved = bool(r.ok and r.json().get("saved"))
+        except Exception as e:
+            print("worker did not confirm saving:", e, flush=True)
+    return {"status": halt_pod(d), "saved": saved}
 
 
 @app.get("/api/devices/{device_id}/matches")
@@ -302,22 +428,41 @@ def device_endpoint(d=Depends(device_auth)):
     """The Pi calls this once it sees a picture, and polls until status == ready."""
     if not d["owner_id"]:
         return {"status": "unregistered", "detail": "register this device on the website first"}
+    if d.get("live_until", 0) <= time.time():
+        return {"status": "idle", "detail": "press Go Live on the website to start"}   # no GPU spend until then
     status = pod_status(d, start=True)
     if status != "ready":
         return {"status": status}
     ws = worker_base(d).replace("https://", "wss://").replace("http://", "ws://")
-    return {"status": "ready", "ws_url": f"{ws}/ingest", "worker_token": WORKER_TOKEN}
+    return {"status": "ready", "ws_url": f"{ws}/ingest", "worker_token": worker_token_for(d["id"])}
+
+
+@app.post("/api/device/heartbeat")
+async def heartbeat(request: Request, d=Depends(device_auth)):
+    """The box reports in every ~20 s: it is online, and whether it sees a picture. Drives the set-up page."""
+    raw = await request.body()
+    body = json.loads(raw) if raw else {}
+    db.touch_device(d["id"], bool(body.get("signal")))
+    return {"ok": True, "registered": bool(d["owner_id"]), "live": d.get("live_until", 0) > time.time()}
 
 
 @app.post("/api/device/results")
 async def device_results(request: Request, x_worker_token: str = Header("")):
-    if not secrets.compare_digest(x_worker_token, WORKER_TOKEN):
-        raise HTTPException(401, "bad worker token")
     payload = await request.json()
     d = db.device(str(payload.get("device_id", "")))
-    if not d:
-        raise HTTPException(400, "unknown device")
+    if not d or not worker_auth(x_worker_token, d["id"]):     # the token only works for its own device
+        raise HTTPException(401, "bad worker token")
     return {"saved": db.save_match(d["id"], d["owner_id"], payload)}
+
+
+@app.post("/api/device/done")
+async def device_done(request: Request, x_worker_token: str = Header("")):
+    """A pod asks to be stopped (full time or no stream). The RunPod key stays on this server."""
+    payload = await request.json()
+    d = db.device(str(payload.get("device_id", "")))
+    if not d or not worker_auth(x_worker_token, d["id"]):
+        raise HTTPException(401, "bad worker token")
+    return {"status": halt_pod(d)}
 
 
 # ---- provisioning ------------------------------------------------------------------------------------------

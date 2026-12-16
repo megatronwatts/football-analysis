@@ -15,7 +15,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -31,8 +31,9 @@ from scoreboard_ocr import ScoreboardReader  # noqa: E402
 
 YOLO_PATH = os.environ.get("YOLO_PATH", str(ROOT / "best.pt"))
 ANNOTATED_STREAM = os.environ.get("ANNOTATED_STREAM", "1") == "1"            # 0 = send data only, no video out of the pod
-WORKER_TOKEN = os.environ.get("WORKER_TOKEN", "")
+WORKER_TOKEN = os.environ.get("WORKER_TOKEN", "")            # this device's own token, derived by the API
 RESULTS_URL = os.environ.get("RESULTS_URL", "")              # backend endpoint that stores the match summary before the pod stops
+DONE_URL = os.environ.get("DONE_URL", "")                    # backend endpoint that stops this pod (the RunPod key never reaches the pod)
 FULL_TIME_STOP_SECONDS = float(os.environ.get("FULL_TIME_STOP_SECONDS", "300"))  # stop the pod this long after full time; 0 disables
 OCR_EVERY = float(os.environ.get("OCR_EVERY", "0.5"))        # seconds between scoreboard reads (~5 ms each on CPU)
 JPEG_QUALITY = int(os.environ.get("OUT_JPEG_QUALITY", "75"))
@@ -240,31 +241,41 @@ def match_summary():
         return out
 
 
-def post_results():
-    """Send the match summary to the backend so it survives the pod stopping (the pod's memory is lost)."""
-    if not RESULTS_URL or S.results_sent:
-        return
+def post_results(attempts=6):
+    """Send the match summary to the backend so it survives the pod stopping (the pod's memory is lost).
+    Retries with a growing pause: a free-tier API that was asleep needs about a minute to wake.
+    Returns True once it is stored (or was already). Nothing is sent if no picture ever arrived."""
+    if S.results_sent:
+        return True
+    if not RESULTS_URL or S.started_at is None:
+        return False
     import json as _json
     import urllib.request
-    req = urllib.request.Request(RESULTS_URL, data=_json.dumps(match_summary()).encode(), method="POST",
-                                 headers={"Content-Type": "application/json", "X-Worker-Token": WORKER_TOKEN})
-    try:
-        urllib.request.urlopen(req, timeout=20).read()
-        S.results_sent = True
-    except Exception as e:
-        print("could not post results:", e, flush=True)
+    body = _json.dumps(match_summary()).encode()
+    for i in range(attempts):
+        req = urllib.request.Request(RESULTS_URL, data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "X-Worker-Token": WORKER_TOKEN})
+        try:
+            urllib.request.urlopen(req, timeout=30).read()
+            S.results_sent = True
+            return True
+        except Exception as e:
+            print(f"could not post results (try {i + 1}/{attempts}): {e}", flush=True)
+            if i + 1 < attempts:
+                time.sleep(min(5 * 2 ** i, 30))
+    return False
 
 
-def stop_pod():
-    """Stop this pod through the RunPod API (stops GPU billing; the volume is kept)."""
+def request_stop():
+    """Ask the backend to stop this pod. It holds the RunPod key; the pod holds none."""
+    import json as _json
     import urllib.request
-    pod_id, key = os.environ.get("RUNPOD_POD_ID"), os.environ.get("RUNPOD_API_KEY")
-    if not pod_id or not key:
-        print("idle, but RUNPOD_POD_ID / RUNPOD_API_KEY not set; cannot stop pod", flush=True)
+    if not DONE_URL:
+        print("done, but DONE_URL is not set; the pod keeps running until the backend stops it", flush=True)
         return
-    req = urllib.request.Request(f"https://rest.runpod.io/v1/pods/{pod_id}/stop", method="POST",
-                                 headers={"Authorization": f"Bearer {key}"})
-    urllib.request.urlopen(req, timeout=20).read()
+    req = urllib.request.Request(DONE_URL, data=_json.dumps({"device_id": DEVICE_ID}).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "X-Worker-Token": WORKER_TOKEN})
+    urllib.request.urlopen(req, timeout=30).read()
 
 
 def idle_watchdog():
@@ -287,7 +298,7 @@ def idle_watchdog():
             print("full time reached; stopping pod", flush=True)
             post_results()
             try:
-                stop_pod()
+                request_stop()
             except Exception as e:
                 print("stop failed:", e, flush=True)
             time.sleep(60)
@@ -296,7 +307,7 @@ def idle_watchdog():
             print("no stream; stopping pod", flush=True)
             post_results()
             try:
-                stop_pod()
+                request_stop()
             except Exception as e:
                 print("stop failed:", e, flush=True)
             time.sleep(60)
@@ -331,6 +342,14 @@ def stream_live():
 @app.get("/health")
 def health():
     return {"ok": True, "ready": S.state["ready"], "stream_live": stream_live()}
+
+
+@app.post("/finish")
+def finish(x_worker_token: str = Header("")):
+    """Called by the API on End Stream, before it stops the pod: store the summary now."""
+    if not WORKER_TOKEN or x_worker_token != WORKER_TOKEN:
+        raise HTTPException(401, "bad worker token")
+    return {"saved": post_results(attempts=2)}
 
 
 @app.get("/summary")

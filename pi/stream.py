@@ -41,6 +41,7 @@ def resolve_ws_url(cfg):
         headers={"X-Device-Id": cfg["device_id"],
                  "X-Device-Secret": cfg.get("device_secret") or cfg.get("device_password", "")},
     )
+    idle_noted = False
     while True:
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
@@ -50,6 +51,11 @@ def resolve_ws_url(cfg):
             if data.get("status") == "unregistered":
                 print("this box is not registered yet: add it on the website (My devices -> Register)", flush=True)
                 time.sleep(25)
+            elif data.get("status") == "idle":
+                if not idle_noted:
+                    print("waiting for Go Live on the website (no GPU is started until then)", flush=True)
+                    idle_noted = True
+                time.sleep(3)
             else:
                 print(f"GPU {data.get('status')}... waiting", flush=True)
         except urllib.error.HTTPError as e:
@@ -93,6 +99,31 @@ def resolve_direct(cfg):
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             print(f"waiting for pod ({e})", flush=True)
         time.sleep(5)
+
+
+# ---------------------------------------------------------------- heartbeat to the website
+
+def heartbeat_loop(cfg, latest):
+    """Tell the website this box is online and whether it sees a picture (the set-up page waits for this).
+    Every 20 s; a failure just means try again, the stream does not depend on it."""
+    url = cfg["backend_url"].rstrip("/") + "/api/device/heartbeat"
+    headers = {"Content-Type": "application/json", "X-Device-Id": cfg["device_id"],
+               "X-Device-Secret": cfg.get("device_secret") or cfg.get("device_password", "")}
+    every, last_note = cfg.get("heartbeat_s", 20), None
+    while True:
+        try:
+            req = urllib.request.Request(url, data=json.dumps({"signal": bool(latest.signal)}).encode(),
+                                         headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=20) as r:
+                note = "ok" if json.load(r).get("ok") else "unexpected answer"
+        except urllib.error.HTTPError as e:
+            note = f"website said {e.code}"
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            note = f"website unreachable ({e})"
+        if note != last_note:                         # log changes only
+            print("heartbeat:", note, flush=True)
+            last_note = note
+        time.sleep(every)
 
 
 # ---------------------------------------------------------------- shared latest frame
@@ -293,6 +324,8 @@ def run(cfg):
     threading.Thread(target=capture_loop, args=(cfg, latest), daemon=True).start()
     if cfg.get("local_port", 8090):
         serve_local(latest, cfg.get("local_port", 8090))
+    if cfg.get("backend_url") and cfg.get("device_id"):
+        threading.Thread(target=heartbeat_loop, args=(cfg, latest), daemon=True).start()
     for url in cfg.get("mirror_urls", []):
         threading.Thread(target=mirror_sender, args=(url, latest), daemon=True).start()
     if cfg.get("backend_url") or cfg.get("ws_url") or cfg.get("runpod_pod_id"):
