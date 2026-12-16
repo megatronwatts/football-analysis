@@ -88,7 +88,7 @@ Test without a console: `python pi/stream.py --source input_videos/video.mp4 --w
 3. Upload the project, including `best.pt` (or set `YOLO_URL`).
 4. Environment variables:
    - `WORKER_TOKEN` (same as the Pi's `worker_token`)
-   - `RUNPOD_API_KEY` so the pod can stop itself (`RUNPOD_POD_ID` is set by RunPod)
+   - `DONE_URL` (the API's `/api/device/done`): the pod asks the API to stop it. The pod holds no RunPod key.
    - optional: `OCR_EVERY` (default 0.5 s), `ANALYTICS_HZ` (default 10), `YOLO_DEVICE` (default `0`)
    - `YOLO_ENABLED=0` turns YOLO off: every stat still works (they come from the minimap); only the boxes
      on the annotated video disappear. Without YOLO the worker needs ~0.6 CPU core and ~150 MB RAM, no GPU.
@@ -201,4 +201,4 @@ backend pod creation logic against a mocked RunPod API.
 - Scoring likelihood is a hand-set rule, not trained on shot data.
 - Monitoring and alerts (pod stuck booting, GPU unavailable, Pi offline).
 
-**Cost safety:** a pod bills until it stops. The ways it stops are: stream gone for `IDLE_STOP_SECONDS`, `FULL_TIME_STOP_SECONDS` after full time, `FIRST_FRAME_TIMEOUT` if the Pi never connects, and `POST /api/stop`. `MAX_PODS` caps how many the backend will create. The pod needs `RUNPOD_API_KEY` to stop itself; the backend passes it in, so use a key restricted to your account's pods.
+**Cost safety:** a pod bills until it stops. The ways it stops are: stream gone for `IDLE_STOP_SECONDS`, `FULL_TIME_STOP_SECONDS` after full time, `FIRST_FRAME_TIMEOUT` if the Pi never connects, and `POST /api/stop`. `MAX_PODS` caps how many the backend will create. The pod holds no RunPod key: when it is done it asks the API (`DONE_URL`), which holds the key and stops it. A pod only exists after the user presses Go live.

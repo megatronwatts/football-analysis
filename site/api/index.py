@@ -19,6 +19,7 @@ Env (Vercel -> Settings -> Environment Variables):
                    The RunPod key stays here. Pods are never given it: they ask this API to stop them.
   PUBLIC_URL       this API's https URL (pods call PUBLIC_URL/api/device/results and /done)
   WEB_URL          the front end's URL (links in emails); LIVE_HOURS how long Go Live allows a pod (default 4)
+  REGISTRY_AUTH_ID RunPod's id for the registry login, when POD_IMAGE is private
   LOCAL_PODS=1     demo: "pods" are worker subprocesses on this machine (see _localpods.py)
   LOCAL_WORKER_URL testing: no RunPod, every device uses this one running worker
   SESSION_HOURS    default 72;  mail options: see _mail.py
@@ -290,6 +291,8 @@ def create_pod(did):
             "volumeInGb": 0, "ports": [f"{WORKER_PORT}/http"], "env": env}
     if DATA_CENTER_IDS:
         body["dataCenterIds"] = DATA_CENTER_IDS
+    if E("REGISTRY_AUTH_ID"):                      # id of the registry login saved in RunPod, for a private image
+        body["containerRegistryAuthId"] = E("REGISTRY_AUTH_ID")
     try:
         pod = runpod("POST", "/pods", body)
     except HTTPException as e:
