@@ -72,3 +72,9 @@ the Vercel account to have access to `megatronwatts`'s GitHub.
   setting the reset link is not sent anywhere.
 - Costs money: only the RunPod pod, from Go live until End stream, 5 minutes after full time, or 2 minutes without a picture
   (`MAX_PODS` caps pods; `LIVE_HOURS` caps how long one Go live lasts).
+
+## Demo with your laptop as the GPU (optional)
+
+To show the live site without paying for RunPod: on Render set `LAPTOP_WORKER_DEVICES=<box id>` and run
+`python demo/run_demo.py --api https://<your-api>.onrender.com --box <id>:<code>` on the laptop (details in
+`demo/README.md`). Remove the setting to go back to RunPod pods for that box.
