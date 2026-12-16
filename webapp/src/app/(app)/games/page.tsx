@@ -31,26 +31,73 @@ function LiveCard({ box }: { box: Box }) {
   );
 }
 
+type Filter = "all" | "live" | "ended";
+const FILTERS: [Filter, string][] = [["all", "All"], ["live", "Live now"], ["ended", "Ended"]];
+
 export default function Games() {
   const { boxes, matches, error, reload } = useBoxes();
-  const live = boxes?.filter((b) => b.status === "ready") ?? [];
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+
+  const q = query.trim().toLowerCase();
+  const hit = (name: string, id: string) => !q || `${name} ${id}`.toLowerCase().includes(q);
+  const live = boxes?.filter((b) => b.status === "ready" && hit(b.name, b.id)) ?? [];
+  const starting = boxes?.filter((b) => b.status === "starting" && hit(b.name, b.id)) ?? [];
+  const ended = matches?.filter((m) => hit(m.device.name, m.device.id)) ?? null;
+  const showLive = filter !== "ended";
+  const showEnded = filter !== "live";
 
   return (
     <div className="stack">
       <h1>Games</h1>
+      <div className="row wrap">
+        <label className="sr-only" htmlFor="game-search">Search games</label>
+        <input id="game-search" type="search" className="search" placeholder="Search by box name"
+          value={query} onChange={(e) => setQuery(e.target.value)} />
+        <div className="chips" role="group" aria-label="Show">
+          {FILTERS.map(([key, label]) => (
+            <button key={key} className={`chip ${filter === key ? "on" : ""}`} aria-pressed={filter === key}
+              onClick={() => setFilter(key)}>{label}</button>
+          ))}
+        </div>
+      </div>
       {error && <p className="error" role="alert">{error} <button className="link" onClick={reload}>Retry</button></p>}
 
-      <h2>Live now <span className="count">{live.length}</span></h2>
-      {live.length ? (
-        <div className="grid">{live.map((b) => <LiveCard key={b.id} box={b} />)}</div>
-      ) : (
-        <p className="muted">No match is live. A game appears here while your {BOX} is streaming.</p>
+      {showLive && (
+        <>
+          <h2>Live now <span className="count">{live.length}</span></h2>
+          {live.length ? (
+            <div className="grid">{live.map((b) => <LiveCard key={b.id} box={b} />)}</div>
+          ) : (
+            <p className="muted">{q ? "No live game matches your search." : `No match is live. A game appears here while your ${BOX} is streaming.`}</p>
+          )}
+        </>
       )}
 
-      <h2>Recently ended {matches && <span className="count">{matches.length}</span>}</h2>
-      {matches === null ? (error ? null : <div className="spinner" aria-label="Loading" />)
-        : matches.length === 0 ? <p className="muted">No finished matches saved yet.</p>
-          : <div className="grid">{matches.map((m) => <MatchCard key={m.id} match={m} />)}</div>}
+      {showLive && starting.length > 0 && (
+        <>
+          <h2>Starting up <span className="count">{starting.length}</span></h2>
+          <div className="grid">
+            {starting.map((b) => (
+              <article className="card game-card" key={b.id}>
+                <div className="thumb starting"><span className="tag">STARTING</span></div>
+                <h3>{b.name || b.id}</h3>
+                <p className="muted">The analysis server is starting. This takes one to three minutes.</p>
+                <Link className="btn block" href={`/live/${encodeURIComponent(b.id)}`}>Open</Link>
+              </article>
+            ))}
+          </div>
+        </>
+      )}
+
+      {showEnded && (
+        <>
+          <h2>Recently ended {ended && <span className="count">{ended.length}</span>}</h2>
+          {ended === null ? (error ? null : <div className="spinner" aria-label="Loading" />)
+            : ended.length === 0 ? <p className="muted">{q ? "No finished match fits your search." : "No finished matches saved yet."}</p>
+              : <div className="grid">{ended.map((m) => <MatchCard key={m.id} match={m} />)}</div>}
+        </>
+      )}
     </div>
   );
 }
