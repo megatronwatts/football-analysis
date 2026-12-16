@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BOX } from "@/components/Logo";
 import { SplitShell } from "@/components/SplitShell";
 import { api, getToken } from "@/lib/api";
-import type { Session } from "@/lib/types";
+import type { Me } from "@/lib/types";
 
 const SAVED = "fb_setup";
 /** After this long without the box reporting in, show the "no box found" help from the designs. */
@@ -31,12 +31,16 @@ export default function Setup() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [online, setOnline] = useState(false);
+  const [signal, setSignal] = useState(false);
   const [waited, setWaited] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [restored, setRestored] = useState(false);
+  const started = useRef(false);   // effects run twice in development; the URL codes can only be read once
 
   useEffect(() => {
     if (!getToken()) return void router.replace("/login");
+    if (started.current) return;
+    started.current = true;
     const q = new URLSearchParams(window.location.search);
     if (q.has("id") || q.has("code")) {
       setId(q.get("id") ?? "");
@@ -77,16 +81,17 @@ export default function Setup() {
 
   const finish = () => { localStorage.removeItem(SAVED); };
 
-  // The box only asks for its analysis server once it is online and sees a picture.
+  // The box reports in ("heartbeat") as soon as it is on your Wi-Fi, whether or not the console is on.
   useEffect(() => {
     if (step !== 3 || online) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     const check = async () => {
       try {
-        const s = await api<Session>(`/api/devices/${encodeURIComponent(id.trim())}/session`);
+        const me = await api<Me>("/api/me");
         if (stopped) return;
-        if (s.status === "starting" || s.status === "ready") return setOnline(true);
+        const box = me.devices.find((d) => d.id === id.trim());
+        if (box?.online) { setSignal(box.signal); return setOnline(true); }
       } catch { /* keep trying */ }
       if (!stopped) timer = setTimeout(check, 5000);
     };
@@ -158,11 +163,12 @@ export default function Setup() {
           <div className={online ? "badge-round ok" : "spinner"} aria-hidden="true">{online ? "✓" : ""}</div>
           <h2>{online ? `Your ${BOX} is online` : `Waiting for your ${BOX}…`}</h2>
           <p className="muted" role="status">
-            {online ? "The analysis server is starting. It takes one to three minutes."
-              : "Plug your console into the box and switch it on. It reports in once it sees a picture."}
+            {online ? (signal ? "It sees your console’s picture. Press Go live on the dashboard to start a match."
+              : "Switch your console on and plug it into the box. Then press Go live on the dashboard.")
+              : "Keep the box plugged in. It reports in as soon as it is on your Wi-Fi."}
           </p>
           {online
-            ? <Link className="btn primary block" href={`/live/${encodeURIComponent(id.trim())}`} onClick={finish}>Open live view</Link>
+            ? <Link className="btn primary block" href="/" onClick={finish}>Go to dashboard</Link>
             : (
               <>
                 <Link className="btn block" href="/" onClick={finish}>Do this later</Link>
@@ -181,7 +187,7 @@ export default function Setup() {
             <ul>
               <li>The box has power and its light is on. Give it a full minute after plugging in.</li>
               <li>You chose your home Wi-Fi on the box’s setup page and typed the password right. A wrong password is the usual cause.</li>
-              <li>Your console is switched on and the box’s video cable shows a picture. The box only reports in once it sees one.</li>
+              <li>The box’s setup page said it joined your Wi-Fi. If it showed an error, redo the Wi-Fi steps.</li>
               <li>Your router is 2.4 GHz capable. Some boxes cannot join 5 GHz-only networks.</li>
             </ul>
           </div>

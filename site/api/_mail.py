@@ -42,6 +42,8 @@ def send(to, subject, text):
                 s.send_message(msg)
         return True
     if E("DEV_LOG_EMAILS") == "1":
-        print(f"[mail] to {to}: {subject}\n[mail] {text}", flush=True)
+        for line in (f"to {to}: {subject}", *text.splitlines()):
+            if line.strip():
+                print("[mail] " + line, flush=True)       # every line marked, so a log filter keeps the link
         return True
     return False

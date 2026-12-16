@@ -37,9 +37,10 @@ export default function Devices() {
                 <small className="muted block-line">{b.id}</small>
               </div>
               <div className="row wrap">
-                <span className={`pill ${b.status === "ready" ? "ok" : ""}`}>
-                  {b.status ? statusLabel[b.status] : "Checking…"}
-                </span>
+                <span className={`pill ${b.online ? "ok" : ""}`}>{b.online ? (b.signal ? "Online · picture" : "Online") : "Offline"}</span>
+                {b.status && b.status !== "none" && b.status !== "stopped" && (
+                  <span className={`pill ${b.status === "ready" ? "ok" : ""}`}>{statusLabel[b.status]}</span>
+                )}
                 <Link className="btn small" href={`/live/${encodeURIComponent(b.id)}`}>Open</Link>
                 <button className="btn small" onClick={() => remove(b.id, b.name || b.id)}>Remove</button>
               </div>

@@ -10,6 +10,7 @@ import { SplitShell } from "./SplitShell";
 export function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const router = useRouter();
   const signup = mode === "signup";
+  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -32,7 +33,7 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
     try {
       const r = await api<{ token: string; email: string }>(signup ? "/api/signup" : "/api/login", {
         method: "POST",
-        body: { email: email.trim(), password },
+        body: { email: email.trim(), password, ...(signup && name.trim() ? { name: name.trim() } : {}) },
       });
       saveSession(r.token, r.email, remember);
       router.replace(signup ? "/setup" : "/");
@@ -51,11 +52,20 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
       <p className="muted">{signup ? "Fill in your details to get started." : "Enter your details to continue."}</p>
 
       <form onSubmit={submit} noValidate={false}>
+        {signup && (
+          <>
+            <label htmlFor="name">Your name (optional)</label>
+            <input id="name" autoComplete="name" maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />
+          </>
+        )}
         <label htmlFor="email">Email address</label>
         <input id="email" type="email" required autoComplete="email" placeholder="you@example.com"
           value={email} onChange={(e) => setEmail(e.target.value)} />
 
-        <label htmlFor="password">Password</label>
+        <div className="row between">
+          <label htmlFor="password">Password</label>
+          {!signup && <Link className="link small-text" href="/forgot">Forgot password?</Link>}
+        </div>
         <div className="with-action">
           <input id="password" type={show ? "text" : "password"} required placeholder="Password"
             autoComplete={signup ? "new-password" : "current-password"}

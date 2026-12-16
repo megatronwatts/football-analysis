@@ -10,7 +10,7 @@ import { Modal } from "./Modal";
 type Phase = "connecting" | "starting" | "picture" | "data" | "done";
 
 const STEPS: { phase: Phase; label: string }[] = [
-  { phase: "connecting", label: `Reaching your ${BOX}` },
+  { phase: "connecting", label: `Checking your ${BOX} is online` },
   { phase: "starting", label: "Starting the analysis server (1–3 min)" },
   { phase: "picture", label: "Waiting for the game picture" },
   { phase: "data", label: "Setting up live data" },
@@ -18,34 +18,36 @@ const STEPS: { phase: Phase; label: string }[] = [
 const ORDER: Phase[] = ["connecting", "starting", "picture", "data", "done"];
 
 /**
- * Go Live: confirm, then follow the box through the same stages the designs show.
- * The box itself asks for the analysis server once it sees a picture; this screen only watches
- * that happen, then opens the live view.
+ * Go Live: confirm, then ask the API to start this account's analysis server and follow it through the
+ * stages the designs show. The box starts sending as soon as the server is up; then the live view opens.
  */
 export function GoLiveModal({ id, name, onClose }: { id: string; name: string; onClose: () => void }) {
   const router = useRouter();
   const [started, setStarted] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [phase, setPhase] = useState<Phase>("connecting");
   const [error, setError] = useState("");
+  const [fatal, setFatal] = useState(false);
   const [seconds, setSeconds] = useState(0);
 
   useEffect(() => {
     if (!started) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
-    setPhase("connecting"); setError(""); setSeconds(0);
+    setPhase("connecting"); setError(""); setFatal(false); setSeconds(0);
     const clock = setInterval(() => setSeconds((s) => s + 1), 1000);
 
     const tick = async () => {
       let next: Phase = "connecting";
       try {
         const s = await api<Session>(`/api/devices/${encodeURIComponent(id)}/session`);
-        if (s.status === "starting") next = "starting";
-        else if (s.status === "ready") {
+        if (s.status === "ready") {
           next = "picture";
           const r = await fetch(s.state_url!).catch(() => null);
           const live = r?.ok ? ((await r.json()) as LiveState) : null;
           if (live?.stream_live) next = live.analysis_active || live.phase ? "done" : "data";
+        } else if (s.online || s.status === "starting") {
+          next = "starting";
         }
         if (stopped) return;
         setError("");
@@ -58,16 +60,20 @@ export function GoLiveModal({ id, name, onClose }: { id: string; name: string; o
       if (next === "done") return router.push(`/live/${encodeURIComponent(id)}`);
       timer = setTimeout(tick, 3000);
     };
-    tick();
+
+    // Starting the server is the API's job; this call is what makes Go Live start a pod.
+    api(`/api/devices/${encodeURIComponent(id)}/golive`, { method: "POST" })
+      .then(() => { if (!stopped) tick(); })
+      .catch((err: Error) => { if (!stopped) { setError(err.message); setFatal(true); } });
     return () => { stopped = true; clearTimeout(timer); clearInterval(clock); };
-  }, [started, id, router]);
+  }, [started, attempt, id, router]);
 
   if (!started) {
     return (
       <Modal title="Go live?" onClose={onClose}>
         <p className="muted">
-          Switch your console on and make sure the {BOX} is plugged into it. The match shows here as soon
-          as the box sees a picture.
+          Switch your console on and make sure the {BOX} is plugged into it. This starts your analysis
+          server, which runs until you end the stream or the match finishes.
         </p>
         <dl className="facts">
           <div><dt>{BOX}</dt><dd>{name}</dd></div>
@@ -89,11 +95,14 @@ export function GoLiveModal({ id, name, onClose }: { id: string; name: string; o
         ))}
       </ol>
       {error && <p className="error" role="alert">{error}</p>}
-      {seconds > 120 && phase === "connecting" && (
+      {fatal && <button className="btn primary block" onClick={() => setAttempt((n) => n + 1)}>Try again</button>}
+      {!fatal && seconds > 90 && phase === "connecting" && (
         <p className="muted">
-          Still nothing from the {BOX}. Check it has power and Wi-Fi, and that the console is on. You can leave
-          this open or close it; the box connects by itself.
+          Your {BOX} has not reported in. Check it has power and Wi-Fi. This window can stay open.
         </p>
+      )}
+      {!fatal && seconds > 60 && phase === "picture" && (
+        <p className="muted">The server is ready but the {BOX} is not sending a picture. Is the console on?</p>
       )}
       <button className="btn block" onClick={onClose}>Cancel</button>
     </Modal>

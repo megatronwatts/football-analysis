@@ -1,7 +1,8 @@
 export type Team = "home" | "away";
 
-export interface Device { id: string; name: string; pod_id: string | null; created: number }
-export interface Me { email: string; devices: Device[] }
+/** online: the box reported in within the last minute; signal: it sees a picture; live: Go Live is on. */
+export interface Device { id: string; name: string; pod_id: string | null; created: number; online: boolean; signal: boolean; live: boolean }
+export interface Me { email: string; name: string; devices: Device[] }
 
 export type BoxStatus = "none" | "stopped" | "starting" | "ready";
 
@@ -9,6 +10,9 @@ export interface Session {
   device_id: string;
   name: string;
   status: BoxStatus;
+  online: boolean;
+  signal: boolean;
+  live: boolean;
   view_expires?: number;
   state_url?: string;
   summary_url?: string;

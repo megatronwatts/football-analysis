@@ -27,6 +27,7 @@ export default function Live() {
   const [ending, setEnding] = useState<"" | "confirm" | "working" | "ended">("");
   const [endError, setEndError] = useState("");
   const [finalScore, setFinalScore] = useState("");
+  const [saved, setSaved] = useState<boolean | null>(null);
   const [history, setHistory] = useState<MatchRow[] | null>(null);
 
   const ready = session?.status === "ready";
@@ -46,7 +47,8 @@ export default function Live() {
     setFinalScore(state?.score ? `${state.score[0]} – ${state.score[1]}` : "");
     setEnding("working");
     try {
-      await api(`/api/devices/${encodeURIComponent(id)}/stop`, { method: "POST" });
+      const r = await api<{ saved?: boolean }>(`/api/devices/${encodeURIComponent(id)}/stop`, { method: "POST" });
+      setSaved(!!r.saved);
       setEnding("ended");
     } catch (err) {
       setEndError((err as Error).message);
@@ -84,8 +86,7 @@ export default function Live() {
       {ending === "confirm" && (
         <Modal title="End your stream?" onClose={() => setEnding("")}>
           <p className="muted">
-            This stops the analysis server. Live analysis ends until the {BOX} starts it again. A match is
-            saved when it reaches full time, so ending early may mean it is not kept.
+            This saves the match so far, then stops the analysis server. To watch again, press Go live.
           </p>
           {endError && <p className="error" role="alert">{endError}</p>}
           <button className="btn block" onClick={() => setEnding("")}>Keep streaming</button>
@@ -105,7 +106,10 @@ export default function Live() {
             <div><dt>{BOX}</dt><dd>{session?.name ?? id}</dd></div>
             {finalScore && <div><dt>Score when it ended</dt><dd>{finalScore}</dd></div>}
           </dl>
-          <p className="muted">The analysis server is stopping. Finished matches are listed under Games.</p>
+          <p className="muted">
+            {saved ? "The match was saved. Find it under Games."
+              : "The analysis server is stopped. No match was saved: nothing had been analysed yet."}
+          </p>
           <Link className="btn primary block" href="/games">Go to Games</Link>
         </Modal>
       )}

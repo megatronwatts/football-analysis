@@ -6,7 +6,7 @@ import { useState } from "react";
 import { GoLiveModal } from "@/components/GoLive";
 import { BOX } from "@/components/Logo";
 import { when } from "@/lib/format";
-import { statusLabel, useBoxes } from "@/lib/useBoxes";
+import { useBoxes } from "@/lib/useBoxes";
 
 export default function Dashboard() {
   const router = useRouter();
@@ -14,7 +14,7 @@ export default function Dashboard() {
   const [chosen, setChosen] = useState("");
   const [going, setGoing] = useState(false);
 
-  const connected = boxes?.some((b) => b.status === "ready" || b.status === "starting");
+  const connected = boxes?.some((b) => b.online);
   const box = boxes?.find((b) => b.id === chosen) ?? boxes?.find((b) => b.status === "ready") ?? boxes?.[0];
   const goals = matches?.reduce((n, m) => n + (m.score ? m.score.split("-").reduce((a, v) => a + Number(v), 0) : 0), 0);
 
@@ -43,13 +43,13 @@ export default function Dashboard() {
           <>
             <h2>Ready to go live?</h2>
             <p className="muted">
-              Your {BOX} starts streaming by itself when it sees a picture. Pick a box to watch.
+              Switch your console on, then press Go live. Your analysis server starts and the match shows here.
             </p>
             <label className="sr-only" htmlFor="box">{BOX}</label>
             <select id="box" value={box?.id ?? ""} onChange={(e) => setChosen(e.target.value)}>
               {boxes.map((b) => (
                 <option key={b.id} value={b.id}>
-                  {b.name || b.id}{b.status ? ` · ${statusLabel[b.status]}` : ""}
+                  {b.name || b.id} · {b.status === "ready" ? "Live" : b.status === "starting" ? "Starting" : b.online ? "Online" : "Offline"}
                 </option>
               ))}
             </select>

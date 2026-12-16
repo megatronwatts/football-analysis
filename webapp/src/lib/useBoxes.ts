@@ -40,8 +40,8 @@ export function useBoxes(withMatches = true) {
 }
 
 export const statusLabel: Record<BoxStatus, string> = {
-  none: "Offline",
-  stopped: "Offline",
+  none: "Not running",
+  stopped: "Not running",
   starting: "Starting",
   ready: "Live",
 };

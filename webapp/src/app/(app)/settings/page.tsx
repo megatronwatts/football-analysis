@@ -2,15 +2,32 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { BOX } from "@/components/Logo";
 import { ThemeToggle } from "@/components/ThemeToggle";
-import { clearSession, getEmail } from "@/lib/api";
+import { api, clearSession, getEmail } from "@/lib/api";
+import type { Me } from "@/lib/types";
 import { useBoxes } from "@/lib/useBoxes";
 
 export default function Settings() {
   const router = useRouter();
   const { boxes } = useBoxes(false);
   const email = getEmail();
+  const [name, setName] = useState("");
+  const [saved, setSaved] = useState("");
+
+  useEffect(() => { api<Me>("/api/me").then((m) => setName(m.name ?? "")).catch(() => {}); }, []);
+
+  const saveName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaved("");
+    try {
+      await api("/api/me", { method: "PUT", body: { name: name.trim() } });
+      setSaved("Saved");
+    } catch (err) {
+      setSaved((err as Error).message);
+    }
+  };
 
   const logout = () => {
     clearSession();
@@ -30,6 +47,14 @@ export default function Settings() {
             <small className="muted block-line">Signed in on this device</small>
           </div>
         </div>
+        <form onSubmit={saveName}>
+          <label htmlFor="display-name">Display name</label>
+          <input id="display-name" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />
+          <div className="row">
+            <button className="btn small">Save name</button>
+            {saved && <span className="muted" role="status">{saved}</span>}
+          </div>
+        </form>
         <button className="btn danger small" onClick={logout}>Log out</button>
       </section>
 
