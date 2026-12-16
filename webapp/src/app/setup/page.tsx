@@ -8,18 +8,54 @@ import { SplitShell } from "@/components/SplitShell";
 import { api, getToken } from "@/lib/api";
 import type { Session } from "@/lib/types";
 
-/** Pairing: claim the box by the code on its label, give it Wi-Fi from its own page, wait for it. */
+const SAVED = "fb_setup";
+/** After this long without the box reporting in, show the "no box found" help from the designs. */
+const HELP_AFTER_S = 90;
+
+type Step = 1 | 2 | 3;
+interface Saved { id: string; name: string; step: Step }
+
+/**
+ * Pairing: claim the box by the codes on its label, give it Wi-Fi from its own page, wait for it.
+ *
+ * The user leaves this page to join the box's own Wi-Fi (which has no internet), so the page may reload
+ * when they come back. The step and box id are kept in localStorage so they land where they left off.
+ * The label can carry a QR code that opens /setup?id=<box id>&code=<pairing code> to save typing.
+ */
 export default function Setup() {
   const router = useRouter();
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<Step>(1);
   const [id, setId] = useState("");
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [online, setOnline] = useState(false);
+  const [waited, setWaited] = useState(0);
+  const [attempt, setAttempt] = useState(0);
+  const [restored, setRestored] = useState(false);
 
-  useEffect(() => { if (!getToken()) router.replace("/login"); }, [router]);
+  useEffect(() => {
+    if (!getToken()) return void router.replace("/login");
+    const q = new URLSearchParams(window.location.search);
+    if (q.has("id") || q.has("code")) {
+      setId(q.get("id") ?? "");
+      setCode(q.get("code") ?? "");
+      window.history.replaceState(null, "", "/setup"); // keep the pairing code out of history
+    } else {
+      try {
+        const s = JSON.parse(localStorage.getItem(SAVED) ?? "null") as Saved | null;
+        if (s?.id) { setId(s.id); setName(s.name); setStep(s.step); }
+      } catch { /* ignore a corrupt value */ }
+    }
+    setRestored(true);
+  }, [router]);
+
+  useEffect(() => {
+    if (!restored) return;
+    if (step === 1) localStorage.removeItem(SAVED);
+    else localStorage.setItem(SAVED, JSON.stringify({ id: id.trim(), name, step } satisfies Saved));
+  }, [restored, step, id, name]);
 
   const claim = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -30,6 +66,7 @@ export default function Setup() {
         method: "POST",
         body: { device_id: id.trim(), secret: code.trim(), name: name.trim() },
       });
+      setCode(""); // the pairing code is not needed again
       setStep(2);
     } catch (err) {
       setError((err as Error).message);
@@ -37,6 +74,8 @@ export default function Setup() {
       setBusy(false);
     }
   };
+
+  const finish = () => { localStorage.removeItem(SAVED); };
 
   // The box only asks for its analysis server once it is online and sees a picture.
   useEffect(() => {
@@ -53,7 +92,18 @@ export default function Setup() {
     };
     check();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [step, online, id]);
+  }, [step, online, id, attempt]);
+
+  useEffect(() => {
+    if (step !== 3 || online) return;
+    setWaited(0);
+    const t = setInterval(() => setWaited((w) => w + 1), 1000);
+    return () => clearInterval(t);
+  }, [step, online, attempt]);
+
+  const needsHelp = step === 3 && !online && waited >= HELP_AFTER_S;
+
+  if (!restored) return <div className="spinner page" aria-label="Loading" />;
 
   return (
     <SplitShell
@@ -65,14 +115,14 @@ export default function Setup() {
       {step === 1 && (
         <>
           <h2>Claim your {BOX}</h2>
-          <p className="muted">Type the two codes printed on the label under your box.</p>
+          <p className="muted">Type the two codes printed on the label under your box, or scan the QR code on it.</p>
           <form onSubmit={claim}>
             <label htmlFor="box-id">Box ID</label>
             <input id="box-id" required value={id} onChange={(e) => setId(e.target.value)}
               placeholder="mb-1a2b3c4d" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
             <label htmlFor="box-code">Pairing code</label>
             <input id="box-code" required value={code} onChange={(e) => setCode(e.target.value)}
-              autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+              autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" />
             <label htmlFor="box-name">Name (optional)</label>
             <input id="box-name" value={name} onChange={(e) => setName(e.target.value)}
               placeholder="Living room" maxLength={60} />
@@ -86,33 +136,60 @@ export default function Setup() {
       {step === 2 && (
         <>
           <h2>Connect your {BOX} to Wi-Fi</h2>
-          <p className="muted">No app needed. The box makes its own Wi-Fi network for this.</p>
+          <p className="muted">
+            {BOX} <b>{name || id}</b> is on your account. No app is needed for the next part: the box makes
+            its own Wi-Fi network for setup.
+          </p>
           <ol className="steps">
             <li>Plug the box into power and wait about a minute.</li>
             <li>On your phone or laptop, open Wi-Fi settings and join the box’s network.</li>
             <li>The box’s setup page opens. Choose your home Wi-Fi and enter its password.</li>
-            <li>Come back to this page once your phone is on your normal Wi-Fi again.</li>
+            <li>Rejoin your normal Wi-Fi, then come back to this page. It remembers where you were.</li>
           </ol>
-          <button className="btn primary block" onClick={() => setStep(3)}>I’ve connected it</button>
+          <button className="btn primary block" onClick={() => { setOnline(false); setAttempt((n) => n + 1); setStep(3); }}>
+            I’ve connected it
+          </button>
+          <p className="switch"><button className="link" onClick={() => setStep(1)}>Claim a different box</button></p>
         </>
       )}
 
-      {step === 3 && (
+      {step === 3 && !needsHelp && (
         <div className="center">
           <div className={online ? "badge-round ok" : "spinner"} aria-hidden="true">{online ? "✓" : ""}</div>
           <h2>{online ? `Your ${BOX} is online` : `Waiting for your ${BOX}…`}</h2>
-          <p className="muted">
+          <p className="muted" role="status">
             {online ? "The analysis server is starting. It takes one to three minutes."
               : "Plug your console into the box and switch it on. It reports in once it sees a picture."}
           </p>
           {online
-            ? <Link className="btn primary block" href={`/live/${encodeURIComponent(id.trim())}`}>Open live view</Link>
+            ? <Link className="btn primary block" href={`/live/${encodeURIComponent(id.trim())}`} onClick={finish}>Open live view</Link>
             : (
               <>
-                <Link className="btn block" href="/">Do this later</Link>
+                <Link className="btn block" href="/" onClick={finish}>Do this later</Link>
                 <button className="link" onClick={() => setStep(2)}>Back to Wi-Fi steps</button>
               </>
             )}
+        </div>
+      )}
+
+      {needsHelp && (
+        <div>
+          <div className="badge-round warn" aria-hidden="true">!</div>
+          <h2 className="center">No {BOX} found yet</h2>
+          <p className="muted center">It has not reported in for {Math.floor(waited / 60)} min. Check these, then try again.</p>
+          <div className="notice" role="status">
+            <ul>
+              <li>The box has power and its light is on. Give it a full minute after plugging in.</li>
+              <li>You chose your home Wi-Fi on the box’s setup page and typed the password right. A wrong password is the usual cause.</li>
+              <li>Your console is switched on and the box’s video cable shows a picture. The box only reports in once it sees one.</li>
+              <li>Your router is 2.4 GHz capable. Some boxes cannot join 5 GHz-only networks.</li>
+            </ul>
+          </div>
+          <button className="btn primary block" onClick={() => { setOnline(false); setAttempt((n) => n + 1); }}>Try again</button>
+          <p className="switch">
+            <button className="link" onClick={() => setStep(2)}>Redo the Wi-Fi steps</button>
+            {" · "}<Link href="/" onClick={finish}>Do this later</Link>
+          </p>
         </div>
       )}
     </SplitShell>

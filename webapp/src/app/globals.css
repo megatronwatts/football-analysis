@@ -98,6 +98,12 @@ form .error { margin-top: 12px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .badge-round { width: 56px; height: 56px; margin: 0 auto 16px; border-radius: 50%; display: grid; place-items: center; font-size: 28px; }
 .badge-round.ok { background: var(--ok-bg); color: var(--ok); }
+.badge-round.warn { background: #5a4600; color: #ffd966; }
+:root[data-theme="light"] .badge-round.warn { background: #fff1c2; color: #8a6500; }
+.notice { margin: 16px 0; padding: 12px 16px; border-radius: 10px; background: #3b3100; border: 1px solid #6b5800; }
+.notice ul { margin: 0; padding-left: 18px; }
+.notice li + li { margin-top: 6px; }
+:root[data-theme="light"] .notice { background: #fff6d6; border-color: #e5cf7a; }
 
 /* ---- sign in / set-up ---- */
 .split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); min-height: 100vh; }
