@@ -11,6 +11,7 @@ const NAV = [
   { href: "/", label: "Dashboard", icon: "⌂" },
   { href: "/games", label: "Games", icon: "🎮" },
   { href: "/devices", label: `My ${BOX}es`, icon: "▣" },
+  { href: "/settings", label: "Settings", icon: "⚙" },
 ];
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {

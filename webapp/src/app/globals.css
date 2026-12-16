@@ -62,6 +62,7 @@ a { color: inherit; text-decoration: none; }
 }
 .btn.primary { background: var(--red); border-color: var(--red); color: #fff; }
 .btn.block { display: flex; width: 100%; }
+.btn.danger { color: var(--pink); border-color: var(--pink); }
 .btn.small { min-height: 36px; padding: 0 16px; }
 .btn:disabled { opacity: .55; cursor: default; }
 .card > .btn:not(.block) { margin-top: 12px; }
@@ -166,6 +167,12 @@ form .error { margin-top: 12px; }
 .game-card h3 { margin-top: 12px; }
 .thumb { margin: 0 -14px; height: 130px; position: relative; background: repeating-linear-gradient(90deg, #2e7d3a 0 36px, #27702f 36px 72px); }
 .thumb::after { content: ""; position: absolute; inset: 30% 38%; border: 2px solid rgba(255,255,255,.45); border-radius: 50%; }
+.thumb.starting { background: repeating-linear-gradient(90deg, #5a4600 0 36px, #4d3c00 36px 72px); }
+.thumb.starting::after { display: none; }
+.search { flex: 1; min-width: 200px; }
+.chips { display: flex; gap: 8px; }
+.chip { min-height: 40px; padding: 0 16px; border-radius: 20px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: 600 13px var(--font-d); cursor: pointer; }
+.chip.on { background: var(--pink); border-color: var(--pink); color: #1b1b1b; }
 .thumb.ended { filter: grayscale(.45) brightness(.75); }
 .tag { position: absolute; top: 10px; left: 10px; padding: 2px 10px; border-radius: 6px; background: rgba(0,0,0,.7); color: #fff; font-size: 12px; }
 .tag.live { color: #3df59a; }
