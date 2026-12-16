@@ -12,10 +12,20 @@ Starts, each stands in for a real part:
 
 Then open http://localhost:3001, sign up, claim the box with the codes this script prints, press Go live.
 Needs Python 3.11+ and Node. The first run creates .venv and installs the (light) packages.
+
+Second mode, against the LIVE hosted site (this laptop plays the Raspberry Pi AND the RunPod worker):
+
+    python demo/run_demo.py --api https://<your-api>.onrender.com --box <box id>:<pairing code>
+    (first time only; or --admin-token <Render ADMIN_TOKEN> to make a box. Later runs need just --api.)
+
+It starts the worker here, opens a public https tunnel to it (cloudflared), tells the hosted API where it is, and
+starts the fake box. Then, on the live website: claim the box, Go live, and the match plays on the site with its
+stats. Needs LAPTOP_WORKER_DEVICES=<box id> set once on the API's host. See demo/README.md.
 """
 import argparse
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -23,6 +33,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -179,17 +190,239 @@ def wait_http(url, seconds, what):
     die(f"{what} did not come up at {url}. See demo/.state/*.log")
 
 
+# ---------------------------------------------------------------- hosted mode (--api)
+
+def http_json(method, url, body=None, headers=None, timeout=30):
+    req = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "User-Agent": "fastbet-laptop-demo",
+                                          **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            return e.code, json.loads(raw)
+        except ValueError:
+            return e.code, {"detail": raw.decode(errors="replace")[:200]}
+
+
+def find_cloudflared():
+    exe = shutil.which("cloudflared")
+    if exe:
+        return exe
+    local = STATE / "bin" / ("cloudflared.exe" if os.name == "nt" else "cloudflared")
+    if local.exists():
+        return str(local)
+    name = {"nt": "cloudflared-windows-amd64.exe"}.get(os.name, "cloudflared-linux-amd64")
+    if sys.platform == "darwin":
+        die("install cloudflared first:  brew install cloudflared   (or pass --public-url of your own tunnel)")
+    url = f"https://github.com/cloudflare/cloudflared/releases/latest/download/{name}"
+    say(f"cloudflared (the tunnel, about 30 MB) is not installed: downloading it once to {local.parent} ...")
+    local.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        urllib.request.urlretrieve(url, str(local))
+    except Exception as e:
+        local.unlink(missing_ok=True)
+        die(f"could not download cloudflared ({e}). Install it yourself (winget install Cloudflare.cloudflared), then run again.")
+    local.chmod(0o755)
+    return str(local)
+
+
+def hosted_main(a, video):
+    state_f = STATE / "hosted.json"
+    saved = json.loads(state_f.read_text()) if state_f.exists() and not a.reset else {}
+    api = (a.api or saved.get("api") or "").rstrip("/")
+    if not (api.startswith("https://") or re.match(r"http://(127\.0\.0\.1|localhost)(:\d+)?$", api)):
+        die("--api must be the https address of the hosted API, e.g. https://fastbet-api.onrender.com")
+    box = a.box or os.environ.get("FASTBET_BOX") or ""
+    if box:
+        if ":" not in box:
+            die("--box must look like  <box id>:<pairing code>")
+        box_id, box_secret = box.split(":", 1)
+    elif saved.get("api") == api and saved.get("box_id"):
+        box_id, box_secret = saved["box_id"], saved["box_secret"]
+    else:
+        box_id = box_secret = ""
+
+    say(f"checking {api} (a sleeping free-tier API needs up to a minute to wake)...")
+    end, health = time.time() + 150, None
+    while time.time() < end:
+        try:
+            code, health = http_json("GET", api + "/api/health", timeout=20)
+            if code == 200:
+                break
+        except Exception:
+            pass
+        time.sleep(4)
+    else:
+        die(f"{api} did not answer. Check the address, and that the Render service is deployed.")
+    if not box_id and (a.admin_token or os.environ.get("FASTBET_ADMIN_TOKEN")):
+        code, out = http_json("POST", api + "/api/admin/devices", {"device_id": "laptop-box", "name": "Laptop box"},
+                              {"X-Admin-Token": a.admin_token or os.environ["FASTBET_ADMIN_TOKEN"]})
+        if code == 400:
+            die("a box called laptop-box already exists on that API. Pass its pairing code: --box laptop-box:<code>")
+        if code != 200:
+            die(f"could not make a box ({code}): {out.get('detail', out)}")
+        box_id, box_secret = out["device_id"], out["secret"]
+        say(f"made box {box_id}, pairing code {box_secret}")
+    if not box_id:
+        die("no box yet. Pass --box <box id>:<pairing code> (the label of a box made with POST /api/admin/devices), "
+            "or --admin-token <the ADMIN_TOKEN from Render> to make one now.")
+    state_f.write_text(json.dumps({"api": api, "box_id": box_id, "box_secret": box_secret, "site": a.site or saved.get("site", "")}))
+    site = (a.site or saved.get("site", "")).rstrip("/")
+    creds = {"X-Device-Id": box_id, "X-Device-Secret": box_secret}
+
+    code, info = http_json("GET", api + "/api/device/laptop-worker", headers=creds)
+    if code == 401:
+        die(f"the API does not accept box {box_id} with that pairing code.")
+    if code == 403:
+        die(f"the API is not set up for a laptop worker. On the API's host (Render -> Environment) add\n"
+            f"         LAPTOP_WORKER_DEVICES = {box_id}\n         then let it redeploy and run this again.")
+    if code != 200:
+        die(f"the API refused ({code}): {info.get('detail', info)}")
+    worker_env = {**info["env"], "YOLO_ENABLED": "0", "YOLO_DEVICE": "cpu", "ANNOTATED_STREAM": "1",
+                  "FIRST_FRAME_TIMEOUT": "86400", "IDLE_STOP_SECONDS": "300", "FULL_TIME_STOP_SECONDS": "60",
+                  "PYTHONUNBUFFERED": "1"}
+    port = a.worker_port
+    if not port_free(port) or not port_free(PI_PORT):
+        die(f"port {port} (worker) or {PI_PORT} (fake box) is already in use. Close what is using it, then run again.")
+
+    worker = {}
+    wlock = threading.Lock()                    # one restart at a time
+
+    def start_worker():
+        worker["p"] = start("worker", [sys.executable, "-m", "uvicorn", "gpu.worker:app", "--host", "127.0.0.1",
+                                       "--port", str(port), "--log-level", "warning"], dict(os.environ, **worker_env))
+        wait_http(f"http://127.0.0.1:{port}/health", 90, "the worker")
+
+    say("starting the worker (this laptop is the RunPod pod)...")
+    start_worker()
+    public = a.public_url.rstrip("/") if a.public_url else ""
+    if not public:
+        exe = find_cloudflared()
+        say("opening a public tunnel to the worker...")
+        start("tunnel", [exe, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{port}"])
+        end = time.time() + 60
+        while time.time() < end and not public:
+            m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", (STATE / "tunnel.log").read_text(errors="replace"))
+            public = m.group(0) if m else ""
+            time.sleep(1)
+        if not public:
+            die("the tunnel did not give an address. See demo/.state/tunnel.log")
+    say(f"worker address: {public}")
+    end = time.time() + 90                      # a new tunnel's name takes a few seconds to reach the internet
+    while True:
+        try:
+            if http_json("GET", public + "/health", timeout=10)[1].get("ok"):
+                break
+        except Exception:
+            pass
+        if time.time() > end:
+            die(f"{public} does not reach the worker yet. See demo/.state/tunnel.log, or run again.")
+        time.sleep(3)
+
+    def register():
+        code, out = http_json("POST", api + "/api/device/laptop-worker", {"url": public}, creds, timeout=60)
+        if code != 200:
+            raise RuntimeError(f"{code} {out.get('detail', out)}")
+        return out
+
+    try:
+        register()
+    except Exception as e:
+        die(f"the API refused this worker's address ({e}). On the API's host, LAPTOP_WORKER_HOSTS must allow "
+            f"its host name (default trycloudflare.com).")
+
+    def keep_registered():
+        while True:
+            time.sleep(20)
+            try:
+                if register().get("restart"):
+                    say("stream ended: starting a fresh worker for the next Go live...")
+                    with wlock:
+                        kill_tree(worker["p"])
+                        children[:] = [c for c in children if c[0] != "worker"]
+                        start_worker()
+                    register()
+            except Exception as e:
+                say(f"could not reach the API just now ({e}); will retry")
+    threading.Thread(target=keep_registered, daemon=True).start()
+
+    pi_cfg = {"backend_url": api, "device_id": box_id, "device_secret": box_secret, "source": str(video),
+              "width": 1280, "height": 720, "fps": a.fps, "jpeg_quality": 75, "local_port": PI_PORT,
+              "signal_start_after_s": 2, "signal_lost_after_s": 20, "heartbeat_s": 5}
+    (STATE / "pi.json").write_text(json.dumps(pi_cfg))
+    say("starting the fake box (reads the video as its camera)...")
+    start("pi", [sys.executable, str(ROOT / "pi" / "stream.py"), "--config", str(STATE / "pi.json")], dict(os.environ, PYTHONUNBUFFERED="1"))
+    follow(STATE / "pi.log", "[box ] ", lambda l: l.strip() != "")
+    follow(STATE / "worker.log", "[work] ", lambda l: "Traceback" in l or "Error" in l or "stopping" in l)
+
+    link = f"{site}/setup?id={box_id}&code={box_secret}" if site else "<your site>/setup  (Box ID and code below)"
+    print(f"""
+==================================================================================
+ FastBet LIVE demo: this laptop is the box and the GPU worker.     (Ctrl+C stops it)
+
+   Site:     {site or 'your Vercel site'}
+   API:      {api}
+   Worker:   {public}   (tunnel to this laptop)
+   Camera:   {video.name}
+
+   On the website: sign up (or log in) -> claim the box ->
+                Box ID        {box_id}
+                Pairing code  {box_secret}
+              or open: {link}
+   Then Dashboard -> Go live. The match plays on the site with its stats; anyone can watch it under Games.
+   End stream saves the match and resets this laptop's worker for the next Go live.
+   Keep this window open and the laptop awake while people watch.
+==================================================================================
+""", flush=True)
+    try:
+        while True:
+            time.sleep(2)
+            for name, p in list(children):
+                if p.poll() is not None and name != "worker":
+                    die(f"{name} stopped unexpectedly (exit {p.returncode}). See demo/.state/{name}.log")
+            with wlock:
+                dead = worker["p"].poll() is not None
+                if dead:
+                    say("worker stopped; starting a new one...")
+                    children[:] = [c for c in children if c[0] != "worker"]
+                    start_worker()
+            if dead:
+                register()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        say("stopping...")
+        for _, p in reversed(children):
+            kill_tree(p)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--video", help="match video the fake box uses as its camera")
     ap.add_argument("--reset", action="store_true", help="forget the demo state (accounts, box, saved matches)")
     ap.add_argument("--no-web", action="store_true", help="API + fake box only (for tests)")
     ap.add_argument("--fps", type=int, default=10, help="frames per second the fake box sends (default 10)")
+    ap.add_argument("--api", help="LIVE mode: https address of the hosted API (Render); this laptop plays the box and the worker")
+    ap.add_argument("--box", help="LIVE mode: <box id>:<pairing code> of a box registered on that API")
+    ap.add_argument("--admin-token", help="LIVE mode: the API's ADMIN_TOKEN, to make a box when you have none")
+    ap.add_argument("--site", help="LIVE mode: your front end's address (only used to print links)")
+    ap.add_argument("--public-url", help="LIVE mode: https address that already reaches this laptop's worker (skips cloudflared)")
+    ap.add_argument("--worker-port", type=int, default=8000, help="LIVE mode: local port of the worker (default 8000)")
     a = ap.parse_args()
 
     STATE.mkdir(parents=True, exist_ok=True)
     ensure_python_env()
     video = pick_video(a.video)
+    if a.api:
+        try:
+            return hosted_main(a, video)
+        finally:                       # also on die() and errors: never leave the worker or tunnel running
+            for _, p in reversed(children):
+                kill_tree(p)
     st = load_state(a.reset)
     owner = ensure_box(st)
     for port, what in [(API_PORT, "API"), (PI_PORT, "fake box")] + ([] if a.no_web else [(WEB_PORT, "front end")]):

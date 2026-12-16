@@ -27,6 +27,10 @@ Env (Vercel -> Settings -> Environment Variables):
   REGISTRY_AUTH_ID RunPod's id for the registry login, when POD_IMAGE is private
   LOCAL_PODS=1     demo: "pods" are worker subprocesses on this machine (see _localpods.py)
   LOCAL_WORKER_URL testing: no RunPod, every device uses this one running worker
+  LAPTOP_WORKER_DEVICES  comma list of box ids whose Go Live uses a worker running on someone's laptop (it registers
+                   its public https tunnel address, see demo/run_demo.py --api) instead of starting a RunPod pod.
+                   Other boxes still get RunPod pods. Empty (default) = feature off.
+  LAPTOP_WORKER_HOSTS    host names a laptop worker may register (default trycloudflare.com)
   SESSION_HOURS    default 72;  mail options: see _mail.py
 """
 import hashlib
@@ -37,6 +41,7 @@ import re
 import secrets
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -65,6 +70,9 @@ WORKER_ENV = json.loads(E("WORKER_ENV", "{}") or "{}")
 WORKER_PORT = E("WORKER_PORT", "8000")
 LOCAL_WORKER_URL = E("LOCAL_WORKER_URL", "").rstrip("/")
 LOCAL_PODS = E("LOCAL_PODS") == "1"
+LAPTOP_DEVICES = {x for x in E("LAPTOP_WORKER_DEVICES", "").replace(" ", "").split(",") if x}
+LAPTOP_HOSTS = [x.lower() for x in E("LAPTOP_WORKER_HOSTS", "trycloudflare.com").replace(" ", "").split(",") if x]
+LAPTOP_TTL = 90          # seconds a laptop worker's address stays valid without being refreshed
 WEB_URL = E("WEB_URL", "http://localhost:3001").rstrip("/")
 LIVE_HOURS = float(E("LIVE_HOURS", "4"))
 PUBLIC_URL = E("PUBLIC_URL", "").rstrip("/")
@@ -324,7 +332,33 @@ def create_pod(did):
     return pod["id"]
 
 
+# ---- a worker on a laptop instead of a RunPod pod (demo: LAPTOP_WORKER_DEVICES) ------------------------------------
+_laptop = {}             # box id -> {"url", "seen"}: where this box's laptop worker answers (refreshed every ~20 s)
+_laptop_restart = set()  # boxes whose stream ended: the laptop should start a fresh worker, like a fresh pod
+
+
+def laptop_url_ok(url):
+    """Only an https address on an allowed host (the tunnel), nothing else: the API will call this address."""
+    try:
+        p = urllib.parse.urlparse(str(url or ""))
+        host = (p.hostname or "").lower()
+    except ValueError:
+        return None
+    named = any(host == h or host.endswith("." + h) for h in LAPTOP_HOSTS)
+    scheme_ok = p.scheme == "https" or (p.scheme == "http" and host in ("127.0.0.1", "localhost") and named)
+    if not (named and scheme_ok) or p.username or p.path.strip("/") or p.query:
+        return None
+    return f"{p.scheme}://{p.netloc}"
+
+
+def laptop_url(did):
+    e = _laptop.get(did)
+    return e["url"] if e and time.time() - e["seen"] < LAPTOP_TTL else None
+
+
 def worker_base(d):
+    if d["id"] in LAPTOP_DEVICES:
+        return laptop_url(d["id"])
     if LOCAL_PODS:
         return localpods.base(d["id"])
     if LOCAL_WORKER_URL:
@@ -341,6 +375,9 @@ def health_of(base):
 
 def pod_status(d, start=False):
     """-> none | stopped | starting | ready.  start=True: create or start the pod (the Pi asks for this)."""
+    if d["id"] in LAPTOP_DEVICES:                      # the laptop is the pod: nothing to create, just wait for it
+        base = laptop_url(d["id"])
+        return health_of(base) if base else ("starting" if start else "none")
     if LOCAL_PODS:
         if not localpods.alive(d["id"]):
             if not start:
@@ -412,6 +449,10 @@ def golive(d=Depends(owned_device)):
 def halt_pod(d):
     """Stop (not delete) this device's pod. The pod's memory is gone after this, so save the summary first."""
     db.set_live(d["id"], 0)
+    if d["id"] in LAPTOP_DEVICES:
+        _laptop.pop(d["id"], None)
+        _laptop_restart.add(d["id"])                    # the laptop swaps in a fresh worker for the next Go Live
+        return "stopped"
     if LOCAL_PODS:
         localpods.stop(d["id"])
         return "stopped"
@@ -465,6 +506,33 @@ def device_endpoint(d=Depends(device_auth)):
         return {"status": status}
     ws = worker_base(d).replace("https://", "wss://").replace("http://", "ws://")
     return {"status": "ready", "ws_url": f"{ws}/ingest", "worker_token": worker_token_for(d["id"])}
+
+
+@app.get("/api/device/laptop-worker")
+def laptop_worker_env(d=Depends(device_auth)):
+    """A laptop playing the pod asks how to start its worker (same settings a RunPod pod gets, no RunPod key)."""
+    if d["id"] not in LAPTOP_DEVICES:
+        raise HTTPException(403, "this API does not use a laptop worker for this box: set LAPTOP_WORKER_DEVICES="
+                                 + d["id"] + " on the API's host")
+    if not PUBLIC_URL:
+        raise HTTPException(500, "PUBLIC_URL is not set on the API")
+    return {"env": worker_env(d["id"]), "ttl": LAPTOP_TTL}
+
+
+@app.post("/api/device/laptop-worker")
+async def laptop_worker_register(request: Request, d=Depends(device_auth)):
+    """The laptop says where its worker answers. Repeat every ~20 s. restart=true: the stream ended, start a new worker."""
+    if d["id"] not in LAPTOP_DEVICES:
+        raise HTTPException(403, "this API does not use a laptop worker for this box")
+    if d["id"] in _laptop_restart:
+        _laptop_restart.discard(d["id"])
+        return {"ok": True, "restart": True}
+    body = await request.json()
+    url = laptop_url_ok(body.get("url"))
+    if not url:
+        raise HTTPException(400, "worker address must be https on an allowed host (LAPTOP_WORKER_HOSTS), no path")
+    _laptop[d["id"]] = {"url": url, "seen": time.time()}
+    return {"ok": True, "restart": False}
 
 
 @app.post("/api/device/heartbeat")
