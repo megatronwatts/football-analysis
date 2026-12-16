@@ -37,6 +37,31 @@ Render (sign in with GitHub) · Vercel · RunPod (add some credit, create an API
    On the site: sign up, `Add a FastBox`, type or scan the label, wait for "online", switch the console on,
    Go live. The first RunPod start downloads the image (several minutes); later starts are faster.
 
+## Redeploying later: `python deploy.py`
+One command redeploys both halves:
+- **Vercel**: production deploy of `webapp/` in the personal scope `richmondchidubem135gmailcoms-projects`, project
+  `football-analysis`. Needs the Vercel CLI once (`npm install -g vercel`, then `vercel login`). On a fresh clone it links
+  the folder to the project by itself. `API_ORIGIN` is read at build time, so after changing it in Vercel
+  (Project, Settings, Environment Variables) run the script again.
+- **Render**: POSTs to your Render deploy hook, which starts a redeploy of the API.
+
+**Get the deploy hook**: Render dashboard, open the API service, Settings, scroll to *Deploy Hook*, copy the URL.
+It contains a secret key, so treat it like a password: never commit it or paste it in chat. Give it to the script as an
+environment variable, in the same terminal you run the script from:
+
+    PowerShell:   $env:RENDER_DEPLOY_HOOK = '<the url>'
+    Git Bash:     export RENDER_DEPLOY_HOOK='<the url>'
+
+(To keep it between sessions, set it as a Windows user environment variable, not in a file in this repo.)
+If it is not set, `python deploy.py` still deploys Vercel and prints that Render was skipped.
+`python deploy.py --only vercel` or `--only render` runs just one.
+
+**Auto-deploy instead**: Render can redeploy on every push to `main` by itself, but only if the Render account is connected
+to the GitHub account that owns the repo. Sign up to Render with the `megatronwatts` GitHub account (step 2 above);
+the blueprint then deploys on push, and the deploy hook is only needed for manual redeploys (for example after changing
+an environment variable). The same goes for Vercel: `vercel git connect` links it to the repo, which also needs
+the Vercel account to have access to `megatronwatts`'s GitHub.
+
 ## Free-tier things to know
 - Render's free API **sleeps after ~15 minutes idle**; the first request after that takes about a minute. A box
   that is switched on keeps it awake. Open the site once before a demo.
