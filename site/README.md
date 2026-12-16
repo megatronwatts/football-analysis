@@ -8,8 +8,9 @@ The RunPod key lives only here. Boxes and pods talk to this API; browsers reach 
 ```
 render.yaml (repo root)  Render blueprint: this API + a free Postgres database
 site/api/index.py        the API (FastAPI); _store.py database, _security.py hashing/tokens, _mail.py reset emails,
-                         _localpods.py local stand-in for RunPod (demo only)
-site/tools/              new_device.py (make a box), test_api.py (57 checks), run_local.py (older manual runner)
+                         _odds.py markets + odds + settlement, _routes_bets.py wallet / games / bets / leaderboard /
+                         notifications / account settings, _localpods.py local stand-in for RunPod (demo only)
+site/tools/              new_device.py (make a box), test_api.py (57 checks), test_bets.py (118 checks: wallet, odds, bets, settlement, leaderboard, notifications, settings), run_local.py (older manual runner)
 demo/run_demo.py         the whole system on one laptop (see ../demo/README.md)
 DEPLOY.md (repo root)    what to do on the real accounts, in order
 ```
@@ -35,6 +36,13 @@ or scans a QR code for `https://<site>/setup?id=<device_id>&code=<secret>`).
 ## Run everything on this machine
 `python demo/run_demo.py` (no Render, RunPod or Postgres). `python site/tools/test_api.py` runs the API checks
 on a throwaway database.
+
+## Play coins (no real money)
+The wallet is a ledger (`wallet_entries`, balance = sum): 5,000 welcome coins, 1,000 daily claim, stakes 10 to
+50,000. Markets are `result` (home/draw/away at full time) and `next_goal`; odds come from a Poisson model of the
+score and clock, recomputed on the server at placement (409 `odds_changed` if they moved). Bets settle when the
+worker sends its final results, or are refunded if the stream stops without them. A payment provider could later
+add ledger entries of its own kind; none is wired in.
 
 ## Notes
 - Sign-up is email + password (hashed with PBKDF2). Password reset sends a one-hour, single-use link; it needs

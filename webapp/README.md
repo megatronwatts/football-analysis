@@ -1,8 +1,8 @@
 # FastBet web app (Next.js)
 
 The website, rebuilt from the designs in `../web/ui`. It has no database of its own: accounts, boxes,
-matches and GPU pods are handled by the Python API in `../site`, and every `/api/*` request is forwarded
-there. Betting and money screens from the designs are deliberately left out.
+matches, play-coin wallet, bets and the leaderboard are handled by the Python API in `../site`, and every `/api/*` request is
+forwarded there. Betting uses **play coins only** (no real money, no payment provider, no card or bank details).
 
 | Page | What it does |
 |---|---|
@@ -13,7 +13,12 @@ there. Betting and money screens from the designs are deliberately left out.
 | `/live/[id]` | video, score, possession / momentum / chance bars, pitch map, events, totals; End stream confirm and stream-ended pop-ups |
 | `/matches/[id]` | a finished match |
 | `/devices` | open or remove boxes |
-| `/settings` | account, display name, light / dark, boxes |
+| `/games/[id]` | Place bet: video, score and bars, markets (Match result, Next goal) with live odds, bet slip, odds-changed / insufficient-balance / market-closed states, betting activity, won/lost pop-up |
+| `/bets` | My Bets: all / settled / active, wagered / won / win rate, bet details, date range |
+| `/leaderboard` | podium, table, tier, win rate, period + game filter, bettor details, your own row |
+| `/notifications` | bet results, wallet, rank, game live; mark all read |
+| `/wallet`, `/wallet/transactions` | play-coin balance, claim daily coins, ledger with search, month and date filters |
+| `/settings`, `/settings/{security,notifications,preferences,streamer,help}` | account (name, username, bio, email change by code, delete/deactivate), password + log out other sessions, notification and sound/haptics preferences, streamer devices, help |
 
 ## Run locally
 `python demo/run_demo.py` from the repo root starts this app, the API, a local worker and a fake box together
@@ -26,7 +31,7 @@ there. Betting and money screens from the designs are deliberately left out.
    missing. It is read at build time, so redeploy after changing it.
 
 ## Not built yet
-- Google / Apple sign-in, email confirmation at sign-up, profile photo, username, streamer preferences,
-  scheduled streams, notifications. (Reset password and a display name are done.)
-- Leaderboard and every betting / money screen are left out on purpose.
+- Google / Apple sign-in, email confirmation at sign-up, profile photo, scheduled streams, phone number and 2FA,
+  active-sessions list, deposits / withdrawals / bank accounts (real money, deliberately not built).
+- Corner / free-kick / throw-in markets (the analysis does not detect them), team names, emoji reactions.
 - `public/panel.jpg` is cut from the design file. Check you have the right to use that photo.

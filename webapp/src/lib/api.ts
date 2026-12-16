@@ -23,9 +23,21 @@ export function clearSession() {
 }
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  /** `data` holds the structured part of an error such as { code: "odds_changed", odds: 1.9 }. */
+  constructor(message: string, readonly status: number, readonly data: Record<string, unknown> = {}) {
     super(message);
   }
+  get code(): string { return typeof this.data.code === "string" ? this.data.code : ""; }
+}
+
+export function saveEmail(email: string) {
+  for (const store of [localStorage, sessionStorage]) if (store.getItem(EMAIL) !== null) store.setItem(EMAIL, email);
+}
+
+/** After "log out everywhere" or a password change the server hands back a fresh token for this device. */
+export function replaceToken(token: string) {
+  const store = localStorage.getItem(TOKEN) !== null ? localStorage : sessionStorage;
+  store.setItem(TOKEN, token);
 }
 
 export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
@@ -49,8 +61,10 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   }
   const body = await res.json().catch(() => null);
   if (!res.ok || body === null) {
-    const detail = body && typeof body.detail === "string" ? body.detail : "";
-    throw new ApiError(detail || "The server is not answering. Try again in a moment.", res.status);
+    const d = body?.detail;
+    const text = typeof d === "string" ? d : d && typeof d.message === "string" ? d.message : "";
+    throw new ApiError(text || "The server is not answering. Try again in a moment.", res.status,
+      d && typeof d === "object" ? d : {});
   }
   return body as T;
 }
