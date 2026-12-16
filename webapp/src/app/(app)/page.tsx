@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { GoLiveModal } from "@/components/GoLive";
 import { BOX } from "@/components/Logo";
 import { when } from "@/lib/format";
 import { statusLabel, useBoxes } from "@/lib/useBoxes";
@@ -11,6 +12,7 @@ export default function Dashboard() {
   const router = useRouter();
   const { boxes, matches, error, reload } = useBoxes();
   const [chosen, setChosen] = useState("");
+  const [going, setGoing] = useState(false);
 
   const connected = boxes?.some((b) => b.status === "ready" || b.status === "starting");
   const box = boxes?.find((b) => b.id === chosen) ?? boxes?.find((b) => b.status === "ready") ?? boxes?.[0];
@@ -51,13 +53,17 @@ export default function Dashboard() {
                 </option>
               ))}
             </select>
-            <button className={`btn ${box?.status === "ready" ? "primary" : ""}`}
-              onClick={() => box && router.push(`/live/${encodeURIComponent(box.id)}`)}>
-              Open live view
-            </button>
+            <div className="row wrap">
+              <button className="btn primary" disabled={!box} onClick={() => setGoing(true)}>Go live</button>
+              <button className="btn" onClick={() => box && router.push(`/live/${encodeURIComponent(box.id)}`)}>
+                Open live view
+              </button>
+            </div>
           </>
         )}
       </section>
+
+      {going && box && <GoLiveModal id={box.id} name={box.name || box.id} onClose={() => setGoing(false)} />}
 
       <h2>Settings</h2>
       <Link className="card setting" href="/setup">

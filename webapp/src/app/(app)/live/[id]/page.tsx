@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { BOX } from "@/components/Logo";
+import { Modal } from "@/components/Modal";
 import { Pitch } from "@/components/Pitch";
 import { SplitBar } from "@/components/SplitBar";
 import { Totals } from "@/components/Totals";
@@ -23,7 +24,9 @@ export default function Live() {
   const { session, state, totals, problem } = useLive(id);
   const [video, setVideo] = useState(true);
   const [videoUrl, setVideoUrl] = useState("");
-  const [stopping, setStopping] = useState("");
+  const [ending, setEnding] = useState<"" | "confirm" | "working" | "ended">("");
+  const [endError, setEndError] = useState("");
+  const [finalScore, setFinalScore] = useState("");
   const [history, setHistory] = useState<MatchRow[] | null>(null);
 
   const ready = session?.status === "ready";
@@ -39,12 +42,15 @@ export default function Live() {
   }, [id]);
 
   const stop = async () => {
-    if (!window.confirm("Stop the analysis server? Live analysis ends until the box starts it again.")) return;
+    setEndError("");
+    setFinalScore(state?.score ? `${state.score[0]} – ${state.score[1]}` : "");
+    setEnding("working");
     try {
-      const r = await api<{ status: string }>(`/api/devices/${encodeURIComponent(id)}/stop`, { method: "POST" });
-      setStopping(r.status === "stopping" ? "Stopping the analysis server…" : "There is no server to stop.");
+      await api(`/api/devices/${encodeURIComponent(id)}/stop`, { method: "POST" });
+      setEnding("ended");
     } catch (err) {
-      setStopping((err as Error).message);
+      setEndError((err as Error).message);
+      setEnding("confirm");
     }
   };
 
@@ -75,6 +81,34 @@ export default function Live() {
 
   return (
     <div className="live-view">
+      {ending === "confirm" && (
+        <Modal title="End your stream?" onClose={() => setEnding("")}>
+          <p className="muted">
+            This stops the analysis server. Live analysis ends until the {BOX} starts it again. A match is
+            saved when it reaches full time, so ending early may mean it is not kept.
+          </p>
+          {endError && <p className="error" role="alert">{endError}</p>}
+          <button className="btn block" onClick={() => setEnding("")}>Keep streaming</button>
+          <button className="btn primary block" onClick={stop}>End stream</button>
+        </Modal>
+      )}
+      {ending === "working" && (
+        <Modal title="Ending stream" onClose={() => {}} dismissible={false}>
+          <div className="spinner" aria-label="Stopping" />
+          <p className="muted center">Stopping the analysis server…</p>
+        </Modal>
+      )}
+      {ending === "ended" && (
+        <Modal title="Stream ended" onClose={() => setEnding("")}>
+          <div className="badge-round ok" aria-hidden="true">✓</div>
+          <dl className="facts">
+            <div><dt>{BOX}</dt><dd>{session?.name ?? id}</dd></div>
+            {finalScore && <div><dt>Score when it ended</dt><dd>{finalScore}</dd></div>}
+          </dl>
+          <p className="muted">The analysis server is stopping. Finished matches are listed under Games.</p>
+          <Link className="btn primary block" href="/games">Go to Games</Link>
+        </Modal>
+      )}
       <div className="live-main">
         <section className="card">
           <div className="row between wrap">
@@ -93,8 +127,7 @@ export default function Live() {
               <p>{video ? "The picture shows here while your box is streaming." : "Video is off."}</p>
             )}
           </div>
-          {ready && <button className="btn small" onClick={stop}>End stream</button>}
-          {stopping && <p className="muted" role="status">{stopping}</p>}
+          {ready && <button className="btn small" onClick={() => setEnding("confirm")}>End stream</button>}
         </section>
 
         <section className="card">
