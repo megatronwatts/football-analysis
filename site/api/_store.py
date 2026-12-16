@@ -4,7 +4,10 @@ Tables (also in site/schema.sql for the Supabase SQL editor):
   users    id, email, pw_salt, pw_hash, created
   devices  id (device id printed on the Pi), secret_salt, secret_hash, owner_id, name, pod_id, created
   matches  id, device_id, owner_id, created, score, summary (JSON text)
-Columns added later (live_until, last_seen, signal, users.name) are applied by MIGRATIONS on first use.
+  wallet_entries  id, user_id, kind, amount (signed play coins), ref, note, created   (a ledger: balance = SUM(amount))
+  bets            id, user_id, device_id, game, market, pick, odds, stake, status, payout, ...   (play coins only)
+  notifications   id, user_id, kind, title, body, amount, ref, created, is_read
+Columns added later (live_until, last_seen, signal, users.name/username/bio/prefs/...) are applied by MIGRATIONS on first use.
 Ids are generated in Python (no autoincrement differences between the two databases).
 """
 import json
@@ -28,6 +31,22 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS matches (
         id TEXT PRIMARY KEY, device_id TEXT NOT NULL, owner_id TEXT, created BIGINT NOT NULL,
         score TEXT, summary TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS wallet_entries (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, amount BIGINT NOT NULL,
+        ref TEXT, note TEXT NOT NULL DEFAULT '', created BIGINT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS bets (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, device_id TEXT NOT NULL, game TEXT NOT NULL DEFAULT 'Football',
+        market TEXT NOT NULL, pick TEXT NOT NULL, odds DOUBLE PRECISION NOT NULL, stake BIGINT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open', payout BIGINT NOT NULL DEFAULT 0, goals_at_bet INTEGER NOT NULL DEFAULT 0,
+        score_at_bet TEXT, minute_at_bet TEXT, placed_at BIGINT NOT NULL, settled_at BIGINT,
+        note TEXT NOT NULL DEFAULT '', detail TEXT)""",
+    """CREATE TABLE IF NOT EXISTS notifications (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+        amount BIGINT, ref TEXT, created BIGINT NOT NULL, is_read INTEGER NOT NULL DEFAULT 0)""",
+    "CREATE INDEX IF NOT EXISTS wallet_user ON wallet_entries(user_id, created)",
+    "CREATE INDEX IF NOT EXISTS bets_user ON bets(user_id, placed_at)",
+    "CREATE INDEX IF NOT EXISTS bets_device ON bets(device_id, status)",
+    "CREATE INDEX IF NOT EXISTS notifications_user ON notifications(user_id, created)",
     "CREATE INDEX IF NOT EXISTS devices_owner ON devices(owner_id)",
     "CREATE INDEX IF NOT EXISTS matches_device ON matches(device_id, created)",
 ]
@@ -38,6 +57,13 @@ MIGRATIONS = [
     "ALTER TABLE devices ADD COLUMN last_seen BIGINT NOT NULL DEFAULT 0",    # last heartbeat from the box
     "ALTER TABLE devices ADD COLUMN signal INTEGER NOT NULL DEFAULT 0",      # box sees a video picture
     "ALTER TABLE users ADD COLUMN name TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE users ADD COLUMN username TEXT",                              # public @handle (unique)
+    "ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE users ADD COLUMN prefs TEXT NOT NULL DEFAULT '{}'",           # settings toggles (JSON)
+    "ALTER TABLE users ADD COLUMN deactivated INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN token_epoch INTEGER NOT NULL DEFAULT 0",     # bumped by "log out everywhere"
+    "ALTER TABLE devices ADD COLUMN live_since BIGINT NOT NULL DEFAULT 0",     # when Go Live was last pressed
+    "CREATE UNIQUE INDEX IF NOT EXISTS users_username ON users(username)",
 ]
 
 _lock = threading.Lock()
@@ -102,6 +128,11 @@ def new_id():
 
 def now():
     return int(time.time())
+
+
+def ordered_id():
+    """32 hex characters that sort by creation time, so rows made in the same second keep their order."""
+    return f"{time.time_ns():020x}{uuid.uuid4().hex[:12]}"
 
 
 # ---- users -----------------------------------------------------------------------------------------
@@ -183,3 +214,211 @@ def match(mid):
     if m:
         m["summary"] = json.loads(m["summary"])
     return m
+
+
+# ---- profile, settings ---------------------------------------------------------------------------------
+def update_profile(uid, **fields):
+    """fields: name, username, bio (only these columns can be set here)."""
+    cols = [k for k in fields if k in ("name", "username", "bio")]
+    if cols:
+        run(f"UPDATE users SET {', '.join(k + ' = ?' for k in cols)} WHERE id = ?", [fields[k] for k in cols] + [uid])
+
+
+def username_taken(username, except_uid=None):
+    r = one("SELECT id FROM users WHERE lower(username) = ?", (username.lower(),))
+    return bool(r and r["id"] != except_uid)
+
+
+def set_prefs(uid, prefs):
+    run("UPDATE users SET prefs = ? WHERE id = ?", (json.dumps(prefs), uid))
+
+
+def set_email(uid, email):
+    run("UPDATE users SET email = ? WHERE id = ?", (email.lower(), uid))
+
+
+def set_deactivated(uid, flag):
+    run("UPDATE users SET deactivated = ? WHERE id = ?", (1 if flag else 0, uid))
+
+
+def bump_epoch(uid):
+    run("UPDATE users SET token_epoch = token_epoch + 1 WHERE id = ?", (uid,))
+
+
+def user_by_username(username):
+    return one("SELECT * FROM users WHERE lower(username) = ?", (username.lower(),))
+
+
+def delete_user(uid):
+    """Removes the account and everything tied to it. Boxes go back to unclaimed."""
+    run("UPDATE devices SET owner_id = NULL WHERE owner_id = ?", (uid,))
+    for t in ("wallet_entries", "bets", "notifications", "matches"):
+        col = "owner_id" if t == "matches" else "user_id"
+        run(f"DELETE FROM {t} WHERE {col} = ?", (uid,))
+    run("DELETE FROM users WHERE id = ?", (uid,))
+
+
+def set_live_since(did, ts):
+    run("UPDATE devices SET live_since = ? WHERE id = ?", (ts, did))
+
+
+def live_devices():
+    """Boxes whose owner pressed Go Live and that have reported in recently (the pod is checked by the caller)."""
+    return run("SELECT d.*, u.username AS owner_username, u.name AS owner_name, u.email AS owner_email, u.prefs AS owner_prefs "
+               "FROM devices d JOIN users u ON u.id = d.owner_id WHERE d.live_until > ? AND d.last_seen > ?",
+               (now(), now() - 90))
+
+
+def device_with_owner(did):
+    return one("SELECT d.*, u.username AS owner_username, u.name AS owner_name, u.email AS owner_email, u.prefs AS owner_prefs "
+               "FROM devices d LEFT JOIN users u ON u.id = d.owner_id WHERE d.id = ?", (did,))
+
+
+# ---- wallet (play coins; a ledger, never a stored balance) ---------------------------------------------
+def wallet_balance(uid):
+    return int(one("SELECT COALESCE(SUM(amount), 0) AS n FROM wallet_entries WHERE user_id = ?", (uid,))["n"])
+
+
+def wallet_add(uid, kind, amount, ref=None, note=""):
+    wid = ordered_id()
+    run("INSERT INTO wallet_entries (id, user_id, kind, amount, ref, note, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (wid, uid, kind, int(amount), ref, note, now()))
+    return wid
+
+
+def wallet_spend(uid, kind, amount, ref=None, note=""):
+    """Debit `amount` only if the balance covers it, in one statement. -> entry id, or None when short."""
+    wid = ordered_id()
+    rows = run("INSERT INTO wallet_entries (id, user_id, kind, amount, ref, note, created) "
+               "SELECT CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS BIGINT), CAST(? AS TEXT), CAST(? AS TEXT), "
+               "CAST(? AS BIGINT) WHERE (SELECT COALESCE(SUM(amount), 0) FROM wallet_entries WHERE user_id = ?) >= ? "
+               "RETURNING id", (wid, uid, kind, -int(amount), ref, note, now(), uid, int(amount)))
+    return wid if rows else None
+
+
+def wallet_has(uid, kind):
+    return bool(one("SELECT id FROM wallet_entries WHERE user_id = ? AND kind = ?", (uid, kind)))
+
+
+def wallet_last(uid, kind):
+    r = one("SELECT MAX(created) AS t FROM wallet_entries WHERE user_id = ? AND kind = ?", (uid, kind))
+    return int(r["t"]) if r and r["t"] else 0
+
+
+def wallet_entries(uid, since=0, until=None, q="", limit=200):
+    sql, args = "SELECT * FROM wallet_entries WHERE user_id = ? AND created >= ?", [uid, since]
+    if until:
+        sql += " AND created <= ?"
+        args.append(until)
+    if q:
+        sql += " AND lower(note) LIKE ?"
+        args.append("%" + q.lower() + "%")
+    return run(sql + " ORDER BY created DESC, id DESC LIMIT ?", args + [limit])
+
+
+# ---- bets ----------------------------------------------------------------------------------------------------
+def create_bet(uid, did, game, market, pick, odds, stake, goals, score, minute):
+    bid = ordered_id()
+    run("INSERT INTO bets (id, user_id, device_id, game, market, pick, odds, stake, status, payout, goals_at_bet, "
+        "score_at_bet, minute_at_bet, placed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', 0, ?, ?, ?, ?)",
+        (bid, uid, did, game, market, pick, odds, stake, goals, score, minute, now()))
+    return bid
+
+
+def bet(bid):
+    b = one("SELECT * FROM bets WHERE id = ?", (bid,))
+    if b and b.get("detail"):
+        b["detail"] = json.loads(b["detail"])
+    return b
+
+
+def bets_of(uid, status=None, since=0, until=None, limit=300):
+    sql, args = "SELECT * FROM bets WHERE user_id = ? AND placed_at >= ?", [uid, since]
+    if until:
+        sql += " AND placed_at <= ?"
+        args.append(until)
+    if status == "open":
+        sql += " AND status = 'open'"
+    elif status == "settled":
+        sql += " AND status <> 'open'"
+    return run(sql + " ORDER BY placed_at DESC, id DESC LIMIT ?", args + [limit])
+
+
+def open_bets_for_device(did):
+    return run("SELECT * FROM bets WHERE device_id = ? AND status = 'open' ORDER BY placed_at", (did,))
+
+
+def settle_bet(bid, status, payout, note, detail=None):
+    """Closes a bet exactly once. -> True if this call closed it (so credits and messages are not repeated)."""
+    rows = run("UPDATE bets SET status = ?, payout = ?, note = ?, detail = ?, settled_at = ? "
+               "WHERE id = ? AND status = 'open' RETURNING id",
+               (status, payout, note, json.dumps(detail) if detail else None, now(), bid))
+    return bool(rows)
+
+
+def device_bet_totals(did, since):
+    r = one("SELECT COALESCE(SUM(stake), 0) AS wagered, COUNT(*) AS bets, COUNT(DISTINCT user_id) AS bettors "
+            "FROM bets WHERE device_id = ? AND placed_at >= ? AND status <> 'void'", (did, since))
+    return {"wagered": int(r["wagered"]), "bets": int(r["bets"]), "bettors": int(r["bettors"])}
+
+
+def recent_bets_for_device(did, since, limit=6):
+    return run("SELECT b.*, u.username, u.name, u.email FROM bets b JOIN users u ON u.id = b.user_id "
+               "WHERE b.device_id = ? AND b.placed_at >= ? ORDER BY b.placed_at DESC, b.id DESC LIMIT ?", (did, since, limit))
+
+
+def device_bettors(did):
+    return [r["user_id"] for r in run("SELECT DISTINCT user_id FROM bets WHERE device_id = ?", (did,))]
+
+
+def leaderboard_rows(since=0, until=None, game=None):
+    """One row per bettor with a settled (won or lost) bet in the window. Ranked by total won, then wagered."""
+    sql = ("SELECT b.user_id AS user_id, u.username AS username, u.name AS name, u.email AS email, "
+           "SUM(b.stake) AS wagered, SUM(CASE WHEN b.status = 'won' THEN b.payout ELSE 0 END) AS won, "
+           "COUNT(*) AS settled, SUM(CASE WHEN b.status = 'won' THEN 1 ELSE 0 END) AS wins, "
+           "MAX(CASE WHEN b.status = 'won' THEN b.odds ELSE 0 END) AS best_odds, "
+           "MAX(CASE WHEN b.status = 'won' THEN b.payout - b.stake ELSE 0 END) AS biggest_win "
+           "FROM bets b JOIN users u ON u.id = b.user_id "
+           "WHERE b.status IN ('won', 'lost') AND b.settled_at >= ? AND u.deactivated = 0")
+    args = [since]
+    if until:
+        sql += " AND b.settled_at <= ?"
+        args.append(until)
+    if game:
+        sql += " AND b.game = ?"
+        args.append(game)
+    sql += " GROUP BY b.user_id, u.username, u.name, u.email ORDER BY won DESC, wagered DESC, b.user_id"
+    return run(sql, args)
+
+
+# ---- notifications ---------------------------------------------------------------------------------------------
+def add_notification(uid, kind, title, body="", amount=None, ref=None):
+    nid = ordered_id()
+    run("INSERT INTO notifications (id, user_id, kind, title, body, amount, ref, created, is_read) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
+        (nid, uid, kind, title, body, amount, ref, now()))
+    return nid
+
+
+def notifications_of(uid, kinds=None, limit=100):
+    sql, args = "SELECT * FROM notifications WHERE user_id = ?", [uid]
+    if kinds:
+        sql += " AND kind IN (" + ",".join("?" * len(kinds)) + ")"
+        args += list(kinds)
+    return run(sql + " ORDER BY created DESC, id DESC LIMIT ?", args + [limit])
+
+
+def unread_by_kind(uid):
+    return {r["kind"]: int(r["n"]) for r in run(
+        "SELECT kind, COUNT(*) AS n FROM notifications WHERE user_id = ? AND is_read = 0 GROUP BY kind", (uid,))}
+
+
+def mark_read(uid, nid=None):
+    if nid:
+        run("UPDATE notifications SET is_read = 1 WHERE user_id = ? AND id = ?", (uid, nid))
+    else:
+        run("UPDATE notifications SET is_read = 1 WHERE user_id = ?", (uid,))
+
+
+def notification_exists(uid, kind, ref, since):
+    return bool(one("SELECT id FROM notifications WHERE user_id = ? AND kind = ? AND ref = ? AND created >= ?",
+                    (uid, kind, ref, since)))

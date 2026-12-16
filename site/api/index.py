@@ -10,6 +10,11 @@ Pi:      POST /api/device/heartbeat (headers X-Device-Id, X-Device-Secret) every
          GET  /api/device/endpoint -> the pod's ws URL once Go Live was pressed (otherwise status "idle")
 Pod:     POST /api/device/results, /api/device/done (header X-Worker-Token, one token per device)
 Admin:   POST /api/admin/devices     (header X-Admin-Token) -> new device id + secret for a box
+Betting (play coins only, see _routes_bets.py): GET /api/games, /api/games/{id}, POST /api/games/{id}/bets,
+         GET /api/bets, /api/bets/{id}, /api/wallet, POST /api/wallet/claim, GET /api/wallet/transactions,
+         GET /api/leaderboard, /api/leaderboard/users/{name}, /api/notifications, POST /api/notifications/read,
+         GET/PUT /api/me/prefs, POST /api/me/password, /api/me/email/start, /api/me/email/confirm,
+         /api/me/logout-others, /api/me/deactivate, DELETE /api/me
 
 Env (Vercel -> Settings -> Environment Variables):
   DATABASE_URL     Supabase Postgres connection string (transaction pooler); unset = local SQLite
@@ -40,6 +45,7 @@ import requests  # noqa: E402
 from fastapi import Depends, FastAPI, Header, HTTPException, Request  # noqa: E402
 
 import _mail as mail  # noqa: E402
+import _routes_bets as rb  # noqa: E402
 import _security as sec  # noqa: E402
 import _store as db  # noqa: E402
 
@@ -87,7 +93,7 @@ def current_user(authorization: str = Header("")):
     if not p or p.get("kind") != "session":
         raise HTTPException(401, "please log in")
     u = db.user_by_id(p["uid"])
-    if not u:
+    if not u or p.get("ep", 0) != u.get("token_epoch", 0):      # "log out everywhere" / password change ends old sessions
         raise HTTPException(401, "please log in")
     return u
 
@@ -132,7 +138,7 @@ def my_devices(uid):
 
 def session_for(user):
     exp = int(time.time() + SESSION_HOURS * 3600)
-    return {"token": sec.sign({"kind": "session", "uid": user["id"], "exp": exp}, SESSION_SECRET),
+    return {"token": sec.sign({"kind": "session", "uid": user["id"], "exp": exp, "ep": user.get("token_epoch", 0)}, SESSION_SECRET),
             "email": user["email"], "expires": exp}
 
 
@@ -176,18 +182,33 @@ async def login(request: Request):
         limiter.failed("login:" + email)
         limiter.failed("ip:" + ip)
         raise HTTPException(401, "wrong email or password")
+    if u.get("deactivated"):                       # logging back in reactivates a deactivated account
+        db.set_deactivated(u["id"], False)
     return session_for(u)
 
 
 @app.get("/api/me")
 def me(user=Depends(current_user)):
-    return {"email": user["email"], "name": user.get("name", ""), "devices": my_devices(user["id"])}
+    return {"email": user["email"], "name": user.get("name", ""), "username": rb.ensure_username(user),
+            "bio": user.get("bio", ""), "devices": my_devices(user["id"])}
 
 
 @app.put("/api/me")
 async def update_me(request: Request, user=Depends(current_user)):
     body = await request.json()
-    db.set_name(user["id"], str(body.get("name", "")).strip()[:60])
+    fields = {}
+    if "name" in body:
+        fields["name"] = str(body.get("name", "")).strip()[:60]
+    if "bio" in body:
+        fields["bio"] = str(body.get("bio", "")).strip()[:240]
+    if "username" in body:
+        name = str(body.get("username", "")).strip().lstrip("@")
+        if not rb.USERNAME_RE.match(name):
+            raise HTTPException(400, "usernames are 3 to 20 letters, numbers or underscores")
+        if db.username_taken(name, user["id"]):
+            raise HTTPException(409, "that username is taken")
+        fields["username"] = name
+    db.update_profile(user["id"], **fields)
     return {"ok": True}
 
 
@@ -380,7 +401,11 @@ def live_session(d=Depends(owned_device)):
 @app.post("/api/devices/{device_id}/golive")
 def golive(d=Depends(owned_device)):
     """Go Live on the website: allow a pod for LIVE_HOURS and start it now, so it is warm when the box streams."""
+    was_live = d.get("live_until", 0) > time.time()
     db.set_live(d["id"], int(time.time() + LIVE_HOURS * 3600))
+    if not was_live:
+        db.set_live_since(d["id"], int(time.time()))
+        rb.notify_went_live(db.device_with_owner(d["id"]))
     return {"status": pod_status(d, start=True), "live_hours": LIVE_HOURS}
 
 
@@ -409,7 +434,9 @@ def stop(d=Depends(owned_device)):
             saved = bool(r.ok and r.json().get("saved"))
         except Exception as e:
             print("worker did not confirm saving:", e, flush=True)
-    return {"status": halt_pod(d), "saved": saved}
+    status = halt_pod(d)
+    rb.void_open_bets(d["id"])                          # bets the results did not decide are refunded
+    return {"status": status, "saved": saved}
 
 
 @app.get("/api/devices/{device_id}/matches")
@@ -455,7 +482,10 @@ async def device_results(request: Request, x_worker_token: str = Header("")):
     d = db.device(str(payload.get("device_id", "")))
     if not d or not worker_auth(x_worker_token, d["id"]):     # the token only works for its own device
         raise HTTPException(401, "bad worker token")
-    return {"saved": db.save_match(d["id"], d["owner_id"], payload)}
+    saved = db.save_match(d["id"], d["owner_id"], payload)
+    if payload.get("score"):                           # the final score decides the game's open bets
+        rb.settle_device(d["id"], payload["score"], payload.get("events") or [], final=True)
+    return {"saved": saved}
 
 
 @app.post("/api/device/done")
@@ -465,7 +495,9 @@ async def device_done(request: Request, x_worker_token: str = Header("")):
     d = db.device(str(payload.get("device_id", "")))
     if not d or not worker_auth(x_worker_token, d["id"]):
         raise HTTPException(401, "bad worker token")
-    return {"status": halt_pod(d)}
+    status = halt_pod(d)
+    rb.void_open_bets(d["id"])
+    return {"status": status}
 
 
 # ---- provisioning ------------------------------------------------------------------------------------------
@@ -482,6 +514,13 @@ async def admin_new_device(request: Request, x_admin_token: str = Header("")):
     salt = sec.new_salt()
     db.create_device(did, salt, sec.hash_secret(secret, salt), str(body.get("name", ""))[:60])
     return {"device_id": did, "secret": secret}
+
+
+# ---- betting, wallet, leaderboard, notifications, account settings (play coins only) ----------------------------
+import types  # noqa: E402
+
+rb.setup(app, types.SimpleNamespace(current_user=current_user, limiter=limiter, session_for=session_for, worker_base=worker_base,
+                                    view_secret=VIEW_SECRET, session_secret=SESSION_SECRET, email_re=EMAIL_RE))
 
 
 # ---- local development: serve the website from the same process ---------------------------------------------
