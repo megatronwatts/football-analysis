@@ -146,6 +146,18 @@ period_start / full_time events (added time is read from the "+3 | 2:46" bar).
   `python ocr_tools.py harvest`, label the clusters in `output_videos/ocr_work/clusters_*.png`, then
   `python ocr_tools.py build c=<clock labels> s=<score labels>` and `python ocr_tools.py run`.
 
+### 6b. Team names (home / away)
+Same scoreboard, same crop: `team_ocr.py` reuses `scoreboard_ocr.cut()` on the two name panels (`HOME_NAME_BOX`
+left of the score, `AWAY_NAME_BOX` right of it, behind the same `hud_visible` gate), matches each letter against
+`models/letter_templates.npz`, and snaps the letters to a code in `teams.py` (PSG, MCI, ARS, ...). `TeamTracker`
+smooths it: a side locks after 3 agreeing reads and only changes after 8 consecutive reads of a different team.
+The worker puts the result next to the score as `home_team` / `away_team` (`{"code", "name", "score", "locked"}`
+in `/state`, the match summary and the saved match). About 8 ms per read on CPU.
+- Check a video: `python team_ocr.py run <video>`; tests: `python site/tools/test_teams.py`.
+- A team whose letters the game font templates have not seen is still matched through synthetic letters
+  (weaker), and a letter-perfect read of a code that is not in `teams.py` is reported without a full name.
+  To make a new team exact: `python team_ocr.py enroll <video or crops folder> HOME AWAY` once (e.g. `... ARS CHE`).
+
 ## What's left
 
 **Not built**

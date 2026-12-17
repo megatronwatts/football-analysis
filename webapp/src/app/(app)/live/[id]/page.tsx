@@ -140,7 +140,7 @@ export default function Live() {
             <span className="muted">{session?.name}</span>
           </div>
           <div className="scoreboard">
-            <span className="side home-side">Home</span>
+            <span className="side home-side" title={state?.home_team?.name ?? undefined}>{state?.home_team?.code ?? "Home"}</span>
             <b>{state?.score?.[0] ?? "–"}</b>
             <span className="clock">
               <i>—</i>
@@ -148,7 +148,7 @@ export default function Live() {
               <small>{PERIOD[state?.period_name ?? ""] ?? ""}</small>
             </span>
             <b>{state?.score?.[1] ?? "–"}</b>
-            <span className="side away-side">Away</span>
+            <span className="side away-side" title={state?.away_team?.name ?? undefined}>{state?.away_team?.code ?? "Away"}</span>
           </div>
           <SplitBar icon="⚽" label="Possession" home={possession?.home ?? null} away={possession?.away ?? null} />
           <SplitBar icon="🚀" label="Momentum"

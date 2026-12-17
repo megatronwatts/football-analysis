@@ -31,11 +31,11 @@ export default function Result() {
       <p className="muted">{when(match.created)}</p>
       <section className="card">
         <div className="scoreboard">
-          <span className="side home-side">Home</span>
+          <span className="side home-side" title={match.home_team?.name ?? undefined}>{match.home_team?.code ?? "Home"}</span>
           <b>{match.score?.[0] ?? "–"}</b>
           <span className="clock"><i>—</i></span>
           <b>{match.score?.[1] ?? "–"}</b>
-          <span className="side away-side">Away</span>
+          <span className="side away-side" title={match.away_team?.name ?? undefined}>{match.away_team?.code ?? "Away"}</span>
         </div>
         <p className="muted center">
           {goals.length ? goals.map((g) => `${g.minute || "?"} ${teamName(g.team)}`).join(" · ") : "No goals recorded"}

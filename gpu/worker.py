@@ -29,6 +29,7 @@ from match_stats import MatchStats  # noqa: E402
 from minimap import read_minimap  # noqa: E402
 from minimap_tracker import MinimapTracker  # noqa: E402
 from scoreboard_ocr import ScoreboardReader  # noqa: E402
+from team_ocr import TeamReader, TeamTracker  # noqa: E402
 from gpu.goal_check import GoalChecker  # noqa: E402
 
 YOLO_PATH = os.environ.get("YOLO_PATH", str(ROOT / "best.pt"))
@@ -70,7 +71,7 @@ class Shared:
         self.active = False        # match tracker says live play (analysis on)
         self.period_changes = 0    # bumped at each period start (attack direction resets)
         self.state = {"ready": False, "stream_live": False, "players": 0, "referees": 0,
-                      "ball": None, "players_xy": [], "score": None, "clock": None,
+                      "ball": None, "players_xy": [], "score": None, "home_team": None, "away_team": None, "clock": None,
                       "minute": None, "added": None, "events": [], "fps": 0.0,
                       "play_state": "stopped", "phase": "pre_match", "period": 0, "period_name": None, "analysis_active": False,
                       "possession": None, "pressure": 0.0, "shot_likelihood": None, "stats": None,
@@ -129,6 +130,7 @@ MATCH_KEYS = ("phase", "period", "period_name", "analysis_active", "score", "clo
 def match_loop():
     """Scoreboard OCR + minimap -> goals, periods, full time. Own thread, so a slow YOLO never delays it."""
     match, reader = MatchTracker(), ScoreboardReader()
+    team_reader, teams = TeamReader(), TeamTracker()      # team codes from the same scoreboard, smoothed across reads
     last_id = 0
     while True:
         time.sleep(OCR_EVERY)
@@ -140,6 +142,13 @@ def match_loop():
         last_id = fid
         hud = S.hud                                   # minimap visibility from analytics_loop (no second read)
         reading = reader.read(frame)
+        try:
+            if reading.get("visible"):
+                teams.update(team_reader.read(frame))
+            team_state = teams.state()
+        except Exception as e:                          # team names are extra: never let them break goals / clock
+            print(f"[teams] {type(e).__name__}: {e}", flush=True)
+            team_state = None
         new_events = match.update(time.monotonic(), hud, reading)
         for e in new_events:
             e["time"] = round(e["time"] - (S.started_at or 0), 1)   # seconds since the stream began
@@ -151,6 +160,9 @@ def match_loop():
             if any(e["event"] == "period_start" for e in new_events):
                 S.period_changes += 1                               # teams change ends every period
             S.state.update(**{k: snap[k] for k in MATCH_KEYS})
+            if team_state:
+                S.state["home_team"] = team_state["home"] if team_state["home"]["locked"] else None
+                S.state["away_team"] = team_state["away"] if team_state["away"]["locked"] else None
             S.state["events"] += new_events
             S.event_queue += new_events
             if match.phase == "full_time" and S.full_time_at is None:
@@ -252,7 +264,8 @@ def tracking_loop():
 def match_summary():
     with S.lock:
         st = S.state
-        out = {"device_id": DEVICE_ID, "score": st["score"], "clock": st["clock"], "minute": st["minute"],
+        out = {"device_id": DEVICE_ID, "score": st["score"], "home_team": st["home_team"], "away_team": st["away_team"],
+               "clock": st["clock"], "minute": st["minute"],
                "events": list(st["events"])}
         if S.stats is not None:
             out["stats"] = S.stats.summary(S.mm_tracker)

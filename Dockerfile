@@ -15,8 +15,8 @@ RUN pip install --no-cache-dir -r gpu/requirements.txt
 COPY best.pt ./best.pt
 COPY utils ./utils
 COPY trackers ./trackers
-COPY minimap.py minimap_tracker.py analytics.py match_stats.py screen_config.py scoreboard_ocr.py match_clock.py ./
-COPY models/digit_templates.npz models/minimap_markers.npz models/minimap_background.png ./models/
+COPY minimap.py minimap_tracker.py analytics.py match_stats.py screen_config.py scoreboard_ocr.py team_ocr.py teams.py match_clock.py ./
+COPY models/digit_templates.npz models/letter_templates.npz models/minimap_markers.npz models/minimap_background.png ./models/
 COPY gpu ./gpu
 
 EXPOSE 8000

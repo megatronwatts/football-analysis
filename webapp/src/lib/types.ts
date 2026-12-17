@@ -47,12 +47,17 @@ export interface LiveStats {
   carrier_id?: number;
 }
 
+/** Team read off the scoreboard (3-letter code), once the reader has settled on it. */
+export interface TeamInfo { code: string; name: string | null }
+
 export interface LiveState {
   stream_live: boolean;
   analysis_active: boolean;
   phase: string | null;
   period_name: string | null;
   score: [number, number] | null;
+  home_team?: TeamInfo | null;
+  away_team?: TeamInfo | null;
   clock: string | null;
   minute: string | null;
   possession: Team | null;
@@ -86,6 +91,8 @@ export interface MatchDetail {
   device_id: string;
   created: number;
   score: [number, number] | null;
+  home_team?: TeamInfo | null;
+  away_team?: TeamInfo | null;
   events?: MatchEvent[];
   stats?: Totals;
 }
