@@ -10,13 +10,18 @@ Tables (also in site/schema.sql for the Supabase SQL editor):
 Columns added later (live_until, last_seen, signal, users.name/username/bio/prefs/...) are applied by MIGRATIONS on first use.
 Ids are generated in Python (no autoincrement differences between the two databases).
 """
+import contextlib
 import json
 import os
 import sqlite3
+import sys
 import threading
 import time
 import uuid
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _schema_cash import MIGRATIONS_CASH, SCHEMA_CASH  # noqa: E402
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 SQLITE_PATH = os.environ.get("SQLITE_PATH", str(Path(__file__).resolve().parent.parent / "local.db"))
@@ -68,7 +73,10 @@ MIGRATIONS = [
     "CREATE UNIQUE INDEX IF NOT EXISTS users_username ON users(username)",
 ]
 
-_lock = threading.Lock()
+SCHEMA += SCHEMA_CASH
+MIGRATIONS += MIGRATIONS_CASH
+
+_lock = threading.RLock()          # re-entrant: a stray db.run() inside transaction() joins it instead of deadlocking
 _conn = None
 _ready = False
 
@@ -92,22 +100,74 @@ def _sql(q):
     return q.replace("?", "%s") if DATABASE_URL else q
 
 
+def _prepare(c):
+    """Create the tables and apply the column migrations, once per process (the caller holds the lock)."""
+    global _ready
+    if _ready:
+        return
+    for s in SCHEMA:
+        c.execute(s)
+    for m in MIGRATIONS:
+        try:
+            c.execute(m)
+        except Exception:
+            pass                                     # already applied
+    _ready = True
+
+
+class Tx:
+    """One open database transaction (see transaction()). Use it instead of run()/one() inside the `with` block."""
+
+    def __init__(self, conn):
+        self.c = conn
+
+    def execute(self, q, args=()):
+        """-> (rows as dicts, rows changed)"""
+        cur = self.c.execute(_sql(q), args)
+        rows = [dict(r) for r in cur.fetchall()] if cur.description else []
+        return rows, cur.rowcount
+
+    def run(self, q, args=()):
+        return self.execute(q, args)[0]
+
+    def one(self, q, args=()):
+        rows = self.run(q, args)
+        return rows[0] if rows else None
+
+
+@contextlib.contextmanager
+def transaction():
+    """Several statements that all happen or none do (money moves). The usual run()/one() must not be called
+    inside the block (it would wait for the same lock): use the Tx it yields.
+
+        with db.transaction() as t:
+            t.run("UPDATE ...")
+    """
+    with _lock:
+        c = _connect()
+        _prepare(c)
+        if DATABASE_URL:
+            with c.transaction():
+                yield Tx(c)
+        else:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                yield Tx(c)
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+            else:
+                c.execute("COMMIT")
+
+
 def run(q, args=()):
     """Execute and return all rows as dicts."""
-    global _ready, _conn
+    global _conn
     with _lock:
         for attempt in (0, 1):
             try:
                 c = _connect()
-                if not _ready:
-                    for s in SCHEMA:
-                        c.execute(s)
-                    for m in MIGRATIONS:
-                        try:
-                            c.execute(m)
-                        except Exception:
-                            pass                     # already applied
-                    _ready = True
+                _prepare(c)
                 cur = c.execute(_sql(q), args)
                 rows = cur.fetchall() if cur.description else []
                 return [dict(r) for r in rows]
@@ -360,7 +420,7 @@ def settle_bet(bid, status, payout, note, detail=None):
 
 def device_bet_totals(did, since):
     r = one("SELECT COALESCE(SUM(stake), 0) AS wagered, COUNT(*) AS bets, COUNT(DISTINCT user_id) AS bettors "
-            "FROM bets WHERE device_id = ? AND placed_at >= ? AND status <> 'void'", (did, since))
+            "FROM bets WHERE device_id = ? AND placed_at >= ? AND status <> 'void' AND currency = 'PLAY'", (did, since))
     return {"wagered": int(r["wagered"]), "bets": int(r["bets"]), "bettors": int(r["bettors"])}
 
 
@@ -381,7 +441,7 @@ def leaderboard_rows(since=0, until=None, game=None):
            "MAX(CASE WHEN b.status = 'won' THEN b.odds ELSE 0 END) AS best_odds, "
            "MAX(CASE WHEN b.status = 'won' THEN b.payout - b.stake ELSE 0 END) AS biggest_win "
            "FROM bets b JOIN users u ON u.id = b.user_id "
-           "WHERE b.status IN ('won', 'lost') AND b.settled_at >= ? AND u.deactivated = 0")
+           "WHERE b.status IN ('won', 'lost') AND b.currency = 'PLAY' AND b.settled_at >= ? AND u.deactivated = 0")
     args = [since]
     if until:
         sql += " AND b.settled_at <= ?"

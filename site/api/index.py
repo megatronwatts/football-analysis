@@ -11,7 +11,7 @@ Pi:      POST /api/device/heartbeat (headers X-Device-Id, X-Device-Secret) every
          GET  /api/device/endpoint -> the pod's ws URL once Go Live was pressed (otherwise status "idle")
 Pod:     POST /api/device/results, /api/device/done (header X-Worker-Token, one token per device)
 Admin:   POST /api/admin/devices     (header X-Admin-Token) -> new device id + secret for a box
-Betting (play coins only, see _routes_bets.py): GET /api/games, /api/games/{id}, POST /api/games/{id}/bets,
+Betting (play coins; real Naira only with CASH_ENABLED=1, see _routes_cash.py / _cash.py / _ledger.py): GET /api/games, /api/games/{id}, POST /api/games/{id}/bets,
          GET /api/bets, /api/bets/{id}, /api/wallet, POST /api/wallet/claim, GET /api/wallet/transactions,
          GET /api/leaderboard, /api/leaderboard/users/{name}, /api/notifications, POST /api/notifications/read,
          GET/PUT /api/me/prefs, POST /api/me/password, /api/me/email/start, /api/me/email/confirm,
@@ -607,6 +607,14 @@ import types  # noqa: E402
 
 rb.setup(app, types.SimpleNamespace(current_user=current_user, limiter=limiter, session_for=session_for, worker_base=worker_base,
                                     view_secret=VIEW_SECRET, session_secret=SESSION_SECRET, email_re=EMAIL_RE))
+
+import _routes_cash as rcash  # noqa: E402
+
+rcash.setup(app, types.SimpleNamespace(current_user=current_user, limiter=limiter))      # real-money wallet (off unless CASH_ENABLED=1)
+import _routes_admin as radmin  # noqa: E402
+
+radmin.setup(app, types.SimpleNamespace(limiter=limiter))                                   # admin panel API (/api/admin/...)
+
 
 
 # ---- local development: serve the website from the same process ---------------------------------------------

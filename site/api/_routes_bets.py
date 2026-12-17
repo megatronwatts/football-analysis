@@ -21,6 +21,7 @@ from fastapi import Depends, HTTPException, Request
 
 import _mail as mail
 import _odds as odds
+import _cash as cash
 import _security as sec
 import _store as db
 
@@ -171,16 +172,21 @@ def settle_device(did, score, events, final):
             continue
         status, note = res
         pay = odds.payout(b["stake"], b["odds"]) if status == "won" else 0
-        if db.settle_bet(b["id"], status, pay, note, {"score": sc, "final": final, "goals": goals}):
-            if pay:
+        detail = {"score": sc, "final": final, "goals": goals}
+        if b.get("currency") == "NGN":                    # real money: bet row and ledger move in one transaction
+            closed = cash.settle_bet(b, status, pay, note, detail)
+        else:
+            closed = db.settle_bet(b["id"], status, pay, note, detail)
+            if closed and pay:
                 db.wallet_add(b["user_id"], "bet_win", pay, ref=b["id"], note=f"Bet won: {market_title(b)}")
+        if closed:
             done.setdefault(b["user_id"], []).append((b, status, pay, note))
     after = all_time_ranks() if done else {}
     for uid, items in done.items():
         for b, status, pay, note in items:
             title_ = "You Won Your Bet!" if status == "won" else "You Lost Your Bet"
             notify(uid, "bet_won" if status == "won" else "bet_lost", title_,
-                   f"{market_title(b)}: {pick_label(b)} · {note}", pay if status == "won" else -b["stake"], b["id"], "bet_settled")
+                   f"{market_title(b)}: {pick_label(b)} · {note}", None if b.get("currency") == "NGN" else (pay if status == "won" else -b["stake"]), b["id"], "bet_settled")
             _email_settled(uid, b, status, pay, note)
         if uid in before and uid in after and after[uid] < before[uid]:
             up = before[uid] - after[uid]
@@ -196,9 +202,14 @@ def void_open_bets(did, why="The game ended before this bet could be decided."):
     """Refund every open bet on this game (stream ended without a result, or the game vanished)."""
     n = 0
     for b in db.open_bets_for_device(did):
-        if db.settle_bet(b["id"], "void", b["stake"], why):
-            db.wallet_add(b["user_id"], "bet_refund", b["stake"], ref=b["id"], note=f"Bet refunded: {market_title(b)}")
-            notify(b["user_id"], "bet_void", "Bet Refunded", f"{market_title(b)}: {pick_label(b)} · {why}", b["stake"], b["id"], "bet_settled")
+        if b.get("currency") == "NGN":
+            closed = cash.settle_bet(b, "void", b["stake"], why)
+        else:
+            closed = db.settle_bet(b["id"], "void", b["stake"], why)
+            if closed:
+                db.wallet_add(b["user_id"], "bet_refund", b["stake"], ref=b["id"], note=f"Bet refunded: {market_title(b)}")
+        if closed:
+            notify(b["user_id"], "bet_void", "Bet Refunded", f"{market_title(b)}: {pick_label(b)} · {why}", None if b.get("currency") == "NGN" else b["stake"], b["id"], "bet_settled")
             n += 1
     return n
 
@@ -247,7 +258,7 @@ def refresh_device(dev):
 def bet_view(b, dev=None, state=None):
     out = {"id": b["id"], "device_id": b["device_id"], "game": b["game"], "market": b["market"],
            "market_title": market_title(b), "pick": b["pick"], "pick_label": pick_label(b), "odds": b["odds"],
-           "stake": b["stake"], "status": b["status"], "potential": odds.payout(b["stake"], b["odds"]),
+           "stake": b["stake"], "currency": b.get("currency") or "PLAY", "status": b["status"], "potential": odds.payout(b["stake"], b["odds"]),
            "payout": b["payout"], "placed_at": b["placed_at"], "settled_at": b.get("settled_at"),
            "minute_at_bet": b.get("minute_at_bet"), "note": b.get("note", ""),
            "stream": (dev or {}).get("name") or b["device_id"], "streamer": handle_of(dev) if dev else None}
@@ -392,11 +403,15 @@ def setup(app, d):
         market, pick = str(body.get("market", "")), str(body.get("pick", ""))
         if market not in odds.MARKETS or pick not in odds.MARKETS[market]["picks"]:
             raise HTTPException(400, "unknown bet")
+        is_cash = str(body.get("currency", "PLAY")).upper() == "NGN"      # real money: the stake is whole kobo
         try:
-            stake = int(body.get("stake"))
+            stake = int(body.get("stake_kobo" if is_cash else "stake"))
         except (TypeError, ValueError):
-            raise HTTPException(400, "enter a whole number of play coins")
-        if not MIN_STAKE <= stake <= MAX_STAKE:
+            raise HTTPException(400, "enter a whole number of kobo" if is_cash else "enter a whole number of play coins")
+        if is_cash:
+            if not cash.MIN_STAKE <= stake <= cash.MAX_STAKE:
+                raise HTTPException(400, {"code": "bad_stake", "message": "That stake is outside the allowed range."})
+        elif not MIN_STAKE <= stake <= MAX_STAKE:
             raise HTTPException(400, f"stakes run from {fmt(MIN_STAKE)} to {fmt(MAX_STAKE)} play coins")
         dev = live_device(device_id)
         if dev["owner_id"] == user["id"]:
@@ -412,8 +427,18 @@ def setup(app, d):
         if seen is not None and abs(seen - current) > 0.004:
             raise HTTPException(409, {"code": "odds_changed", "message": "The odds changed.", "previous": seen, "odds": current,
                                       "potential": odds.payout(stake, current)})
-        ensure_wallet(user["id"])
         sc = state.get("score") or [0, 0]
+        if is_cash:
+            try:
+                bid, replayed = cash.place_bet(user, dev, market, pick, current, stake, game_of(dev), int(sc[0]) + int(sc[1]),
+                                               f"{int(sc[0])}-{int(sc[1])}", state.get("minute") or state.get("clock"),
+                                               request.headers.get("idempotency-key", ""))
+            except cash.CashError as e:
+                raise HTTPException(e.status, {"code": e.code, "message": e.message, **e.extra})
+            ensure_username(user)
+            import _ledger
+            return {"bet": bet_view(db.bet(bid), dev, state), "balance_kobo": _ledger.balance(user["id"]), "replayed": replayed}
+        ensure_wallet(user["id"])
         entry = db.wallet_spend(user["id"], "bet_stake", stake, note=f"Bet placed: {odds.MARKETS[market]['title']}")
         if not entry:
             raise HTTPException(402, {"code": "insufficient_balance", "message": "Insufficient balance.",
