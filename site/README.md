@@ -10,7 +10,7 @@ render.yaml (repo root)  Render blueprint: this API + a free Postgres database
 site/api/index.py        the API (FastAPI); _store.py database, _security.py hashing/tokens, _mail.py reset emails,
                          _odds.py markets + odds + settlement, _routes_bets.py wallet / games / bets / leaderboard /
                          notifications / account settings, _localpods.py local stand-in for RunPod (demo only)
-site/tools/              new_device.py (make a box), test_api.py (57 checks), test_laptop.py (24 checks: laptop-as-pod mode), test_bets.py (118 checks: wallet, odds, bets, settlement, leaderboard, notifications, settings), run_local.py (older manual runner)
+site/tools/              new_device.py (make a box), test_api.py (57 checks), test_laptop.py (24 checks: laptop-as-pod mode), test_goal_check.py (16 checks: Gemini goal re-check in the worker), test_bets.py (118 checks: wallet, odds, bets, settlement, leaderboard, notifications, settings), run_local.py (older manual runner)
 demo/run_demo.py         the whole system on one laptop (see ../demo/README.md)
 DEPLOY.md (repo root)    what to do on the real accounts, in order
 ```

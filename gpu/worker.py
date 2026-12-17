@@ -3,6 +3,7 @@
 Pi --(WebSocket, JPEG frames)--> /ingest
     -> YOLO tracking on every frame        -> annotated MJPEG at /stream.mjpg
     -> scoreboard OCR + minimap (no AI image model) -> goals / periods / full time at /events and /state
+    -> each goal is re-checked by a Gemini image model (gpu/goal_check.py) when GEMINI_API_KEY is set on RunPod
 
 Run:  uvicorn gpu.worker:app --host 0.0.0.0 --port 8000
 """
@@ -28,6 +29,7 @@ from match_stats import MatchStats  # noqa: E402
 from minimap import read_minimap  # noqa: E402
 from minimap_tracker import MinimapTracker  # noqa: E402
 from scoreboard_ocr import ScoreboardReader  # noqa: E402
+from gpu.goal_check import GoalChecker  # noqa: E402
 
 YOLO_PATH = os.environ.get("YOLO_PATH", str(ROOT / "best.pt"))
 ANNOTATED_STREAM = os.environ.get("ANNOTATED_STREAM", "1") == "1"            # 0 = send data only, no video out of the pod
@@ -77,6 +79,20 @@ class Shared:
 
 S = Shared()
 event_clients: set = set()
+CHECKER = GoalChecker()          # replaced at startup by GoalChecker.from_env (off unless GEMINI_API_KEY is set on RunPod)
+
+
+def latest_frame():
+    with S.lock:
+        return None if S.raw is None else S.raw.copy()
+
+
+def store_goal_check(event, result):
+    """Attach Gemini's answer to the goal event and tell the viewers. The score and events are never changed."""
+    with S.lock:
+        event["check"] = result
+        S.event_queue.append({"event": "goal_check", "time": event.get("time"), "team": event.get("team"),
+                              "score": event.get("score"), **result})
 
 
 def view_ok(vt):
@@ -139,6 +155,8 @@ def match_loop():
             S.event_queue += new_events
             if match.phase == "full_time" and S.full_time_at is None:
                 S.full_time_at = time.time()
+        for e in new_events:
+            CHECKER.submit(e, latest_frame)        # no-op unless the re-check is on; never blocks this loop
 
 
 def analytics_loop():
@@ -328,6 +346,8 @@ async def push_events():
 
 @app.on_event("startup")
 async def startup():
+    global CHECKER
+    CHECKER = GoalChecker.from_env(on_result=store_goal_check)
     threading.Thread(target=tracking_loop, daemon=True).start()
     threading.Thread(target=match_loop, daemon=True).start()
     threading.Thread(target=analytics_loop, daemon=True).start()

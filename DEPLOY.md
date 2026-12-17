@@ -78,3 +78,16 @@ the Vercel account to have access to `megatronwatts`'s GitHub.
 To show the live site without paying for RunPod: on Render set `LAPTOP_WORKER_DEVICES=<box id>` and run
 `python demo/run_demo.py --api https://<your-api>.onrender.com --box <id>:<code>` on the laptop (details in
 `demo/README.md`). Remove the setting to go back to RunPod pods for that box.
+
+## Gemini goal re-check (optional, RunPod only)
+
+When the scoreboard reader sees a goal, the worker takes 3 screenshots and asks a Gemini image model whether a goal
+really went in. The answer is stored on the goal event as `check` (`confirmed`, `rejected`, `unclear` or `error`) and
+pushed to viewers as a `goal_check` message. It only annotates: the score and the betting results do not change.
+
+- Key: `GEMINI_API_KEY`, given to pods through the API's `WORKER_ENV` setting on Render, e.g.
+  `WORKER_ENV = {"GEMINI_API_KEY": "<your key>"}` (optionally `"GEMINI_MODEL": "gemini-2.5-flash"`, the default).
+  The key goes only to RunPod pods: the laptop demo never receives it, and the worker also refuses to use a key
+  unless `RUNPOD_POD_ID` is set (RunPod sets it).
+- No key: the worker logs `goal re-check: off (GEMINI_API_KEY is not set)` and carries on.
+- Check: `python site/tools/test_goal_check.py` (fake Gemini, real worker fed the match clip).
