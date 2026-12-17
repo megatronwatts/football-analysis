@@ -44,6 +44,38 @@ score and clock, recomputed on the server at placement (409 `odds_changed` if th
 worker sends its final results, or are refunded if the stream stops without them. A payment provider could later
 add ledger entries of its own kind; none is wired in.
 
+## Real money (Naira) and the admin panel
+**Built and tested, but off by default** (`CASH_ENABLED=1` switches the cash routes on) and **connected to no real payment company**:
+the only provider is a sandbox that moves no money. Do not take real deposits from the public until a licensed provider is plugged in,
+the pieces marked "not built" below exist, and a lawyer has reviewed the terms.
+
+What is real:
+- Money is integer **kobo** (1 NGN = 100 kobo) with a currency next to every amount; never floats.
+- A **double-entry ledger** (`_ledger.py`, tables `ledger_*`): a wallet balance is never edited, it only moves through balanced entries, and
+  `reconcile()` (shown on the admin Financial page) proves the books balance. Accounts: user, escrow (open bets), withdrawal hold, external, house.
+- **Idempotency keys** on deposits, withdrawals and cash bets (`Idempotency-Key` header, repeat = same result, never a second charge); each
+  provider webhook event id is handled once; every state change is a guarded `UPDATE ... WHERE status = <old>`, so it happens once.
+- **Provider interface** (`_payments.py`): `create_deposit`, `verify_webhook` (signature checked on the raw body), `payout`. The API re-checks
+  amount and currency against its own row before crediting; a mismatch credits nothing and flags the account. `SandboxProvider` signs its
+  webhooks with HMAC-SHA256 (`PAYMENT_WEBHOOK_SECRET`). `PaystackProvider` is only a stub that says how a real one would work.
+- Bank account numbers are stored **sealed** (authenticated encryption keyed by `DATA_KEY`, else `SESSION_SECRET`), last 4 in the clear;
+  authenticator secrets likewise. This is stdlib cryptography: in production keep the key in a secret manager and plan key rotation.
+- **Compliance hooks**: 18+ date of birth required, deposit limits (lowering is instant, raising waits 24 h), daily stake limit, self-exclusion
+  (1 day to 5 years), withdrawals over `KYC_FREE_WITHDRAWN_KOBO` (default NGN 50,000 in total) need a verified ID, suspended/closed accounts cannot play.
+- **Admin API** (`_routes_admin.py`, `/api/admin/...`): separate admin accounts, password + TOTP 2FA (+ backup codes), roles (super, finance,
+  compliance, support), sessions stored hashed and revocable, throttled sign-in, hash-chained append-only `audit_log` (`verify_audit()` finds an
+  edited or removed row). Withdrawals cannot be approved by the person who asked for them.
+- Tests: `python site/tools/test_cash.py` (145 checks: ledger, idempotency, webhooks, limits, KYC, withdrawals, cash bets, admin auth and roles, audit chain).
+
+Not built: any real payment provider; ID verification against NIN/BVN (the KYC queue records a human decision only); automatic fraud
+rules (accounts are flagged on payment mismatches or by hand); email delivery of admin alerts; Postgres has not been exercised with the new
+tables here (SQLite only), so run `schema.sql` and test on a staging database first; the bettor-facing Naira screens in the web app.
+
+Environment: `CASH_ENABLED`, `PAYMENT_PROVIDER` (`sandbox`), `PAYMENT_WEBHOOK_SECRET`, `DATA_KEY`, `SANDBOX_AUTOCOMPLETE=1` (local demos only: lets a
+user complete a sandbox deposit), `KYC_FREE_WITHDRAWN_KOBO`, `CASH_MIN_STAKE_KOBO`, `CASH_MAX_STAKE_KOBO`, `DEFAULT_DAILY_DEPOSIT_KOBO`,
+`DEFAULT_WEEKLY_DEPOSIT_KOBO`, `ADMIN_SESSION_HOURS` (8), `ADMIN_IDLE_MINUTES` (60).
+First admin: `python site/tools/new_admin.py --email you@example.com --role super` (password typed at a hidden prompt).
+
 ## Notes
 - Sign-up is email + password (hashed with PBKDF2). Password reset sends a one-hour, single-use link; it needs
   `RESEND_API_KEY` (+ `MAIL_FROM`) or SMTP settings. No email confirmation at sign-up and no Google sign-in yet.

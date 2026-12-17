@@ -355,7 +355,8 @@ def setup(app, d):
         b = badges()
         solved = one_n("SELECT COUNT(*) AS n FROM disputes WHERE status <> 'pending'") + one_n("SELECT COUNT(*) AS n FROM support_messages WHERE status <> 'open'")
         total = solved + b["disputes"] + b["support"]
-        recent = db.run("SELECT * FROM audit_log WHERE action NOT IN ('login', 'login_failed', '2fa_failed') ORDER BY seq DESC LIMIT 4")
+        recent = db.run("SELECT * FROM audit_log WHERE action NOT IN ('login', 'login_failed', '2fa_failed', '2fa_enrolled', 'session_revoked', "
+                      "'sessions_revoked_all', 'password_changed', 'password_reset', 'profile_updated') ORDER BY seq DESC LIMIT 4")
         live = one_n("SELECT COUNT(*) AS n FROM devices WHERE live_until > ? AND last_seen > ?", (now, now - 90))
         bettors = one_n("SELECT COUNT(DISTINCT user_id) AS n FROM bets WHERE status = 'open'")
         return {
@@ -781,6 +782,15 @@ def setup(app, d):
         db.run("INSERT INTO support_messages (id, admin_id, topic, message, status, created) VALUES (?, ?, ?, ?, 'open', ?)", (sid, a["id"], topic, msg, db.now()))
         audit(a, "support_message", "support", sid, {"topic": topic}, client_ip(request))
         return {"id": sid}
+
+    @app.post("/api/admin/notes")
+    async def admin_note(request: Request, a=Depends(current_admin)):
+        body = await request.json()
+        note = str(body.get("note", "")).strip()[:500]
+        if len(note) < 3:
+            raise HTTPException(400, "write a note")
+        audit(a, "admin_note", "note", "", {"note": note}, client_ip(request))
+        return {"ok": True}
 
     @app.get("/api/admin/audit")
     def audit_list(limit: int = 100, offset: int = 0, a=Depends(need("read"))):
