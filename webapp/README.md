@@ -8,7 +8,8 @@ forwarded there. Betting uses **play coins only** (no real money, no payment pro
 |---|---|
 | `/login`, `/signup`, `/forgot`, `/reset` | email + password, optional name; emailed reset link |
 | `/setup` | claim a FastBox by the codes on its label (or `?id=&code=` from a QR), Wi-Fi steps (the box's own hotspot), wait for its heartbeat, help if it never reports in. Keeps its place if the page reloads while the user is on the box's Wi-Fi |
-| `/` | dashboard, with Go live (calls the API to start the pod, then progress: box online, starting server, waiting for picture, live data) |
+| `/` | public landing page (marketing only, desktop layout; from `web/ui/desktop screens`). Light and dark with the theme toggle. Login goes to `/login`, signed-in visitors see "Open app". Image placeholders, unwritten FAQ answers and footer pages are left as marked placeholders. No mobile layout yet. Copy and styles: `src/app/page.tsx`, `src/app/landing.css`, `src/components/landing/`, images in `public/landing/` |
+| `/dashboard` | dashboard, with Go live (calls the API to start the pod, then progress: box online, starting server, waiting for picture, live data) |
 | `/games` | search, Live / Ended filter; boxes live now, starting up, finished matches |
 | `/live/[id]` | video, score, possession / momentum / chance bars, pitch map, events, totals; End stream confirm and stream-ended pop-ups |
 | `/matches/[id]` | a finished match |

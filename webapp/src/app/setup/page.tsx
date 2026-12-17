@@ -134,7 +134,7 @@ export default function Setup() {
             {error && <p className="error" role="alert">{error}</p>}
             <button className="btn primary block" disabled={busy}>{busy ? "Checking…" : "Claim box"}</button>
           </form>
-          <p className="switch"><Link href="/">Back to dashboard</Link></p>
+          <p className="switch"><Link href="/dashboard">Back to dashboard</Link></p>
         </>
       )}
 
@@ -172,10 +172,10 @@ export default function Setup() {
               : "Keep the box plugged in. It reports in as soon as it is on your Wi-Fi."}
           </p>
           {online
-            ? <Link className="btn primary block" href="/" onClick={finish}>Go to dashboard</Link>
+            ? <Link className="btn primary block" href="/dashboard" onClick={finish}>Go to dashboard</Link>
             : (
               <>
-                <Link className="btn block" href="/" onClick={finish}>Do this later</Link>
+                <Link className="btn block" href="/dashboard" onClick={finish}>Do this later</Link>
                 <button className="link" onClick={() => setStep(2)}>Back to Wi-Fi steps</button>
               </>
             )}
@@ -198,7 +198,7 @@ export default function Setup() {
           <button className="btn primary block" onClick={() => { setOnline(false); setAttempt((n) => n + 1); }}>Try again</button>
           <p className="switch">
             <button className="link" onClick={() => setStep(2)}>Redo the Wi-Fi steps</button>
-            {" · "}<Link href="/" onClick={finish}>Do this later</Link>
+            {" · "}<Link href="/dashboard" onClick={finish}>Do this later</Link>
           </p>
         </div>
       )}

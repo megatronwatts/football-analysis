@@ -20,7 +20,7 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (getToken()) router.replace("/");
+    if (getToken()) router.replace("/dashboard");
     else if (window.location.search.includes("expired")) setError("Please sign in again.");
   }, [router]);
 
@@ -36,7 +36,7 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
         body: { email: email.trim(), password, ...(signup && name.trim() ? { name: name.trim() } : {}) },
       });
       saveSession(r.token, r.email, remember);
-      router.replace(signup ? "/setup" : "/");
+      router.replace(signup ? "/setup" : "/dashboard");
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);

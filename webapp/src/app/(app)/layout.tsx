@@ -11,7 +11,7 @@ import type { Notes } from "@/lib/types";
 import { useWallet } from "@/lib/useWallet";
 
 const NAV = [
-  { href: "/", label: "Dashboard", icon: "⌂" },
+  { href: "/dashboard", label: "Dashboard", icon: "⌂" },
   { href: "/games", label: "Games", icon: "🎮" },
   { href: "/bets", label: "My Bets", icon: "🧾" },
   { href: "/leaderboard", label: "Leaderboard", icon: "🏆" },
@@ -63,7 +63,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         <ul>
           {NAV.map((n) => (
             <li key={n.href}>
-              <Link href={n.href} aria-current={(n.href === "/" ? path === "/" : path.startsWith(n.href)) ? "page" : undefined}>
+              <Link href={n.href} aria-current={path.startsWith(n.href) ? "page" : undefined}>
                 <span aria-hidden="true">{n.icon}</span>{n.label}
                 {n.badge && unread > 0 && <b className="dot-badge" aria-label={`${unread} unread`}>{unread > 99 ? "99+" : unread}</b>}
               </Link>

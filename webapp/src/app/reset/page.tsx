@@ -54,7 +54,7 @@ export default function Reset() {
           <div className="badge-round ok" aria-hidden="true">✓</div>
           <h2>Password reset</h2>
           <p className="muted" role="status">Your password was changed and you are signed in.</p>
-          <button className="btn primary block" onClick={() => router.replace("/")}>Go to dashboard</button>
+          <button className="btn primary block" onClick={() => router.replace("/dashboard")}>Go to dashboard</button>
         </div>
       ) : !token ? (
         <div className="center">

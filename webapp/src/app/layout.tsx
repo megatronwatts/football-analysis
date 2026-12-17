@@ -1,8 +1,10 @@
 import type { Metadata, Viewport } from "next";
-import { Inter, Space_Grotesk } from "next/font/google";
+import { Inter, Space_Grotesk, Unbounded } from "next/font/google";
 import "./globals.css";
 
-const body = Inter({ subsets: ["latin"], variable: "--font-body" });
+const body = Inter({ subsets: ["latin", "latin-ext"], variable: "--font-body" });
+// The heading face of the public landing page (src/app/landing.css).
+const landing = Unbounded({ subsets: ["latin", "latin-ext"], weight: ["500", "600", "700"], variable: "--font-landing" });
 const display = Space_Grotesk({ subsets: ["latin"], variable: "--font-display" });
 
 export const metadata: Metadata = {
@@ -16,7 +18,7 @@ const theme = `try{var t=localStorage.getItem("fb_theme")||(matchMedia("(prefers
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${body.variable} ${display.variable}`} suppressHydrationWarning>
+    <html lang="en" className={`${body.variable} ${display.variable} ${landing.variable}`} suppressHydrationWarning>
       <head><script dangerouslySetInnerHTML={{ __html: theme }} /></head>
       <body>{children}</body>
     </html>
