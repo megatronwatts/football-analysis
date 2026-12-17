@@ -1,5 +1,6 @@
 """Matchboard API (Vercel Python function; also runs locally with uvicorn).
 
+Public:  POST /api/waitlist (landing page early-access email)
 Users:   POST /api/signup, /api/login -> session token;  GET/PUT /api/me
          POST /api/password/forgot, /api/password/reset  (emailed one-hour link)
 Devices: POST /api/devices/claim (device id + secret from the box), DELETE /api/devices/{id}
@@ -176,6 +177,23 @@ async def signup(request: Request):
         db.set_name(uid, str(body["name"]).strip()[:60])
     limiter.failed("signup:" + client_ip(request))   # counts sign-ups too: max 8 per 5 min per address
     return session_for(db.user_by_id(uid))
+
+
+@app.post("/api/waitlist")
+async def waitlist(request: Request):
+    """Landing page: leave an email to hear when FastBet opens. Public, rate limited, stores the address once."""
+    body = await request.json()
+    email = str(body.get("email", "")).strip().lower()
+    if not EMAIL_RE.match(email) or len(email) > 200:
+        raise HTTPException(400, "enter a valid email address")
+    if body.get("adult") is False:
+        raise HTTPException(400, "FastBet is for adults only")
+    key = "waitlist:" + client_ip(request)
+    if limiter.blocked(key):
+        raise HTTPException(429, "too many tries from here; wait a few minutes")
+    limiter.failed(key)                               # counts every try: max 8 per 5 min per address
+    added = db.waitlist_add(email, str(body.get("source", "landing")), hashlib.sha256(client_ip(request).encode()).hexdigest())
+    return {"ok": True, "new": added}
 
 
 @app.post("/api/login")

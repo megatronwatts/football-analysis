@@ -43,6 +43,8 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS notifications (
         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
         amount BIGINT, ref TEXT, created BIGINT NOT NULL, is_read INTEGER NOT NULL DEFAULT 0)""",
+    """CREATE TABLE IF NOT EXISTS waitlist (
+        email TEXT PRIMARY KEY, created BIGINT NOT NULL, source TEXT NOT NULL DEFAULT '', ip_hash TEXT NOT NULL DEFAULT '')""",
     "CREATE INDEX IF NOT EXISTS wallet_user ON wallet_entries(user_id, created)",
     "CREATE INDEX IF NOT EXISTS bets_user ON bets(user_id, placed_at)",
     "CREATE INDEX IF NOT EXISTS bets_device ON bets(device_id, status)",
@@ -422,3 +424,16 @@ def mark_read(uid, nid=None):
 def notification_exists(uid, kind, ref, since):
     return bool(one("SELECT id FROM notifications WHERE user_id = ? AND kind = ? AND ref = ? AND created >= ?",
                     (uid, kind, ref, since)))
+
+
+# ---- early-access waitlist (landing page "leave your email") -----------------------------------------------
+def waitlist_add(email, source="", ip_hash=""):
+    """Returns True when the address is new, False when it was already on the list."""
+    if one("SELECT email FROM waitlist WHERE email = ?", (email,)):
+        return False
+    run("INSERT INTO waitlist (email, created, source, ip_hash) VALUES (?, ?, ?, ?)", (email, now(), source[:40], ip_hash[:64]))
+    return True
+
+
+def waitlist_count():
+    return int((one("SELECT COUNT(*) AS n FROM waitlist") or {}).get("n", 0))

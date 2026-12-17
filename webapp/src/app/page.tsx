@@ -3,7 +3,9 @@ import Link from "next/link";
 import { Logo } from "@/components/Logo";
 import { Faq } from "@/components/landing/Faq";
 import { LandingNav } from "@/components/landing/LandingNav";
+import { MobileLanding } from "@/components/landing/MobileLanding";
 import "./landing.css";
+import "./landing-mobile.css";
 
 export const metadata: Metadata = {
   title: "FastBet: real-time console betting",
@@ -72,7 +74,9 @@ const BETTORS = [
 
 export default function Landing() {
   return (
-    <div className="lp">
+    <>
+    <MobileLanding />
+    <div className="lp lp-desk">
       <LandingNav />
 
       {/* ============================== hero ============================== */}
@@ -376,5 +380,6 @@ export default function Landing() {
         </footer>
       </section>
     </div>
+    </>
   );
 }

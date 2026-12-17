@@ -22,6 +22,8 @@ create table if not exists bets (
 create table if not exists notifications (
   id text primary key, user_id text not null, kind text not null, title text not null, body text not null default '',
   amount bigint, ref text, created bigint not null, is_read integer not null default 0);
+create table if not exists waitlist (
+  email text primary key, created bigint not null, source text not null default '', ip_hash text not null default '');
 create index if not exists wallet_user on wallet_entries(user_id, created);
 create index if not exists bets_user on bets(user_id, placed_at);
 create index if not exists bets_device on bets(device_id, status);
@@ -49,3 +51,4 @@ alter table matches enable row level security;
 alter table wallet_entries enable row level security;
 alter table bets enable row level security;
 alter table notifications enable row level security;
+alter table waitlist enable row level security;
