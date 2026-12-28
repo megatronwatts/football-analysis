@@ -3,9 +3,12 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { BoxBluetooth } from "@/components/BoxBluetooth";
 import { BOX } from "@/components/Logo";
 import { SplitShell } from "@/components/SplitShell";
 import { api, getToken } from "@/lib/api";
+import { canUseBluetooth } from "@/lib/boxBle";
+import { keepLabel, takeLabel } from "@/lib/boxLabel";
 import type { Me } from "@/lib/types";
 
 const SAVED = "fb_setup";
@@ -16,11 +19,12 @@ type Step = 1 | 2 | 3;
 interface Saved { id: string; name: string; step: Step }
 
 /**
- * Pairing: claim the box by the codes on its label, give it Wi-Fi from its own page, wait for it.
+ * Set-up: claim the box by the codes on its label, then hand it that label and the home Wi-Fi over Bluetooth. A new box is
+ * blank until this happens. Doing it again on your own box changes its Wi-Fi.
  *
- * The user leaves this page to join the box's own Wi-Fi (which has no internet), so the page may reload
+ * Without Web Bluetooth (iPhones) the user joins the box's own Wi-Fi instead, which has no internet, so the page may reload
  * when they come back. The step and box id are kept in localStorage so they land where they left off.
- * The label can carry a QR code that opens /setup?id=<box id>&code=<pairing code> to save typing.
+ * The label's QR code opens /setup#id=<box id>&code=<secret>; after the # it never reaches a server log.
  */
 export default function Setup() {
   const router = useRouter();
@@ -35,17 +39,26 @@ export default function Setup() {
   const [waited, setWaited] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [restored, setRestored] = useState(false);
+  const [bluetooth, setBluetooth] = useState(false);
+  const [way, setWay] = useState<"bluetooth" | "hotspot">("hotspot");
   const started = useRef(false);   // effects run twice in development; the URL codes can only be read once
 
   useEffect(() => {
-    if (!getToken()) return void router.replace("/login");
     if (started.current) return;
     started.current = true;
-    const q = new URLSearchParams(window.location.search);
+    const ble = canUseBluetooth();
+    setBluetooth(ble);
+    setWay(ble ? "bluetooth" : "hotspot");
+    const q = new URLSearchParams(window.location.hash.slice(1) || window.location.search);
     if (q.has("id") || q.has("code")) {
-      setId(q.get("id") ?? "");
-      setCode(q.get("code") ?? "");
-      window.history.replaceState(null, "", "/setup"); // keep the pairing code out of history
+      keepLabel({ id: q.get("id") ?? "", code: q.get("code") ?? "" });
+      window.history.replaceState(null, "", "/setup"); // keep the secret out of history
+    }
+    if (!getToken()) return void router.replace("/login"); // the scanned label waits in this tab until they are signed in
+    const label = takeLabel();
+    if (label) {
+      setId(label.id);
+      setCode(label.code);
     } else {
       try {
         const s = JSON.parse(localStorage.getItem(SAVED) ?? "null") as Saved | null;
@@ -66,11 +79,11 @@ export default function Setup() {
     setError("");
     setBusy(true);
     try {
-      await api("/api/devices/claim", {
+      const r = await api<{ device_id?: string }>("/api/devices/claim", {
         method: "POST",
         body: { device_id: id.trim(), secret: code.trim(), name: name.trim() },
       });
-      setCode(""); // the pairing code is not needed again
+      if (r.device_id) setId(r.device_id); // as printed, whatever capitals were typed
       setStep(2);
     } catch (err) {
       setError((err as Error).message);
@@ -79,6 +92,7 @@ export default function Setup() {
     }
   };
 
+  const toWaiting = () => { setCode(""); setOnline(false); setAttempt((n) => n + 1); setStep(3); };
   const finish = () => { localStorage.removeItem(SAVED); };
 
   // The box reports in ("heartbeat") as soon as it is on your Wi-Fi, whether or not the console is on.
@@ -124,8 +138,8 @@ export default function Setup() {
           <form onSubmit={claim}>
             <label htmlFor="box-id">Box ID</label>
             <input id="box-id" required value={id} onChange={(e) => setId(e.target.value)}
-              placeholder="mb-1a2b3c4d" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
-            <label htmlFor="box-code">Pairing code</label>
+              placeholder="FB-7K2M9Q" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+            <label htmlFor="box-code">Secret</label>
             <input id="box-code" required value={code} onChange={(e) => setCode(e.target.value)}
               autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" />
             <label htmlFor="box-name">Name (optional)</label>
@@ -142,22 +156,34 @@ export default function Setup() {
         <>
           <h2>Connect your {BOX} to Wi-Fi</h2>
           <p className="muted">
-            {BOX} <b>{name || id}</b> is on your account. No app is needed for the next part: the box makes
-            its own Wi-Fi network for setup.
+            {BOX} <b>{name || id}</b> is on your account. Now give it your home Wi-Fi.
           </p>
-          <ol className="steps">
-            <li>Plug the box into power and wait about a minute.</li>
-            <li>
-              On your phone, open Wi-Fi settings and join the network called <b>FastBox-{id.trim().slice(-4) || "xxxx"}</b>.
-              Its password is the pairing code on the label. It appears after the box has been on for about a minute
-              with no Wi-Fi.
-            </li>
-            <li>The box’s setup page opens by itself (or go to any web address). Choose your home Wi-Fi and enter its password.</li>
-            <li>Rejoin your normal Wi-Fi, then come back to this page. It remembers where you were.</li>
-          </ol>
-          <button className="btn primary block" onClick={() => { setOnline(false); setAttempt((n) => n + 1); setStep(3); }}>
-            I’ve connected it
-          </button>
+          {way === "bluetooth" ? (
+            <>
+              <BoxBluetooth id={id.trim()} code={code.trim()} onDone={toWaiting} />
+              <p className="switch"><button className="link" onClick={() => setWay("hotspot")}>Bluetooth not working? Use the box’s own Wi-Fi</button></p>
+            </>
+          ) : (
+            <>
+              {!bluetooth && (
+                <div className="notice" role="status">
+                  This browser cannot use Bluetooth (no iPhone browser can). Use the steps below, or open this page in Chrome on
+                  an Android phone or a computer.
+                </div>
+              )}
+              <ol className="steps">
+                <li>Plug the box into power and wait about two minutes.</li>
+                <li>
+                  In your phone’s Wi-Fi settings, join the network whose name starts with <b>FastBox-</b>. For a new box the password
+                  is <b>fastbox-setup</b>. If the box was set up before, it is the secret on the label.
+                </li>
+                <li>The box’s setup page opens by itself (or go to <b>http://10.42.0.1</b>). Enter the label’s codes if it asks, then choose your home Wi-Fi.</li>
+                <li>Rejoin your normal Wi-Fi, then come back to this page. It remembers where you were.</li>
+              </ol>
+              <button className="btn primary block" onClick={toWaiting}>I’ve connected it</button>
+              {bluetooth && <p className="switch"><button className="link" onClick={() => setWay("bluetooth")}>Use Bluetooth instead</button></p>}
+            </>
+          )}
           <p className="switch"><button className="link" onClick={() => setStep(1)}>Claim a different box</button></p>
         </>
       )}
@@ -190,8 +216,8 @@ export default function Setup() {
           <div className="notice" role="status">
             <ul>
               <li>The box has power and its light is on. Give it a full minute after plugging in.</li>
-              <li>You chose your home Wi-Fi on the box’s setup page and typed the password right. A wrong password is the usual cause.</li>
-              <li>The box’s setup page said it joined your Wi-Fi. If it showed an error, redo the Wi-Fi steps.</li>
+              <li>The Wi-Fi password was typed right. A wrong password is the usual cause; redo the Wi-Fi steps to check.</li>
+              <li>That Wi-Fi has internet.</li>
               <li>Your router is 2.4 GHz capable. Some boxes cannot join 5 GHz-only networks.</li>
             </ul>
           </div>

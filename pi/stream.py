@@ -47,11 +47,13 @@ def resolve_ws_url(cfg):
             with urllib.request.urlopen(req, timeout=20) as r:
                 data = json.load(r)
             if data.get("status") == "ready":
-                return data["ws_url"], data.get("worker_token", "")
+                # testing with the worker on the same network: send the video there directly, not over the internet
+                return cfg.get("local_worker_ws") or data["ws_url"], data.get("worker_token", "")
             if data.get("status") == "unregistered":
                 print("this box is not registered yet: add it on the website (My devices -> Register)", flush=True)
                 time.sleep(25)
             elif data.get("status") == "idle":
+                cfg["_rewind"] = True                # a test video starts from the beginning at the next Go Live
                 if not idle_noted:
                     print("waiting for Go Live on the website (no GPU is started until then)", flush=True)
                     idle_noted = True
@@ -134,6 +136,7 @@ class Latest:
     def __init__(self):
         self.cond = threading.Condition()
         self.jpeg, self.seq = None, 0
+        self.rewind = False          # ask capture_loop to restart a video file (ignored for a capture card)
         self.signal = False          # is there a real picture (HDMI source on), not black / no-signal
 
     def put(self, jpeg, signal):
@@ -148,6 +151,34 @@ class Latest:
 
 
 # ---------------------------------------------------------------- capture
+
+def usb_capture_index():
+    """Number of the first USB video device (the capture card), or None. The Pi's own /dev/video* nodes (decoder,
+    camera processor) are not on USB, so they are never picked. index 0 is a card's picture node, 1 its metadata."""
+    found = []
+    for d in Path("/sys/class/video4linux").glob("video*"):
+        try:
+            if "/usb" in str(d.resolve()) and (d / "index").read_text().strip() == "0":
+                found.append(int(d.name[5:]))
+        except (OSError, ValueError):
+            pass
+    return min(found) if found else None
+
+
+def pick_source(cfg):
+    """Returns (source, is_fallback). With "source": "auto", use the capture card if one is plugged in, else the
+    video file in "fallback_source". For testing only: viewers cannot tell the file from a live game, so leave
+    fallback_source empty on boxes given to users."""
+    source = cfg.get("source", 0)
+    if source != "auto":
+        return source, False
+    card = usb_capture_index()
+    if card is not None:
+        return card, False
+    if cfg.get("fallback_source"):
+        return str(HERE / cfg["fallback_source"]), True      # an absolute path stays as it is
+    raise RuntimeError("no USB capture card found")
+
 
 def open_source(source, width, height, fps):
     if isinstance(source, str) and source.isdigit():
@@ -176,21 +207,28 @@ def has_signal(frame, min_std=6.0):
 def capture_loop(cfg, latest):
     width, height, fps = cfg.get("width", 1280), cfg.get("height", 720), cfg.get("fps", 15)
     quality = cfg.get("jpeg_quality", 70)
-    is_file = not str(cfg.get("source", 0)).isdigit()
     interval = 1.0 / fps
     while True:
         try:
-            cap = open_source(cfg.get("source", 0), width, height, fps)
+            source, fallback = pick_source(cfg)
+            cap = open_source(source, width, height, fps)
         except RuntimeError as e:
             print(f"{e}; retrying in 3s", flush=True)
             latest.put(None, False)
             time.sleep(3)
             continue
+        is_file = not str(source).isdigit()
+        print(f"video source: {source}" + (" (no capture card, playing the test video)" if fallback else ""), flush=True)
         try:
             next_t, n = time.time(), 0
             # a video file is read frame by frame, so skip frames to play at real speed
             skip = max(int(round((cap.get(cv2.CAP_PROP_FPS) or fps) / fps)) - 1, 0) if is_file else 0
             while True:
+                if latest.rewind:
+                    latest.rewind = False
+                    if is_file:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                        print("test video restarted from the beginning", flush=True)
                 ok, frame = cap.read()
                 if not ok:
                     if is_file:
@@ -202,6 +240,8 @@ def capture_loop(cfg, latest):
                 if frame.shape[1] != width:
                     frame = cv2.resize(frame, (width, height))
                 n += 1
+                if fallback and n % (fps * 3) == 0 and usb_capture_index() is not None:
+                    raise RuntimeError("capture card plugged in, switching to it")
                 sig = has_signal(frame) if n % 5 == 1 else latest.signal
                 ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])   # the one and only encode
                 latest.put(buf.tobytes(), sig)
@@ -236,6 +276,8 @@ def gpu_sender(cfg, latest):
             print("connecting to", ws_url.split("?")[0], flush=True)
             with connect(ws_url, max_size=None, open_timeout=30) as ws:
                 print("streaming to GPU", flush=True)
+                if cfg.pop("_rewind", False):
+                    latest.rewind = True
                 seq, no_signal_since = -1, None
                 while True:
                     jpeg, seq = latest.wait_new(seq)

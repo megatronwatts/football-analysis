@@ -23,6 +23,8 @@ export function eventLabel(e: MatchEvent): string {
     case "period_end": return `⏸ ${(e.name ?? "").replace(/_/g, " ")}${e.score ? ` · ${e.score}` : ""}`;
     case "period_start": return `▶ ${PERIOD[e.name ?? ""] ?? e.name}`;
     case "full_time": return `⏹ Full time · ${e.score ?? ""}`;
+    case "corner": return `⚑ Corner${e.team ? ` ${teamName(e.team)}` : ""}`;
+    case "offside": return `🚩 Offside${e.team ? ` ${teamName(e.team)}` : ""}`;
     case "dangerous_attack": return `↗ ${teamName(e.team)} attack in the final third`;
     case "score_correction": return `Score corrected ${e.from} → ${e.to}`;
     default: return e.event;

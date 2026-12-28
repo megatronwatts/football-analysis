@@ -3,6 +3,7 @@
 Pi --(WebSocket, JPEG frames)--> /ingest
     -> YOLO tracking on every frame        -> annotated MJPEG at /stream.mjpg
     -> scoreboard OCR + minimap (no AI image model) -> goals / periods / full time at /events and /state
+    -> corners and offsides: minimap first, a cheap OpenAI image model when that is not enough (gpu/set_pieces.py)
     -> each goal is re-checked by a Gemini image model (gpu/goal_check.py) when GEMINI_API_KEY is set on RunPod
 
 Run:  uvicorn gpu.worker:app --host 0.0.0.0 --port 8000
@@ -31,6 +32,7 @@ from minimap_tracker import MinimapTracker  # noqa: E402
 from scoreboard_ocr import ScoreboardReader  # noqa: E402
 from team_ocr import TeamReader, TeamTracker  # noqa: E402
 from gpu.goal_check import GoalChecker  # noqa: E402
+from gpu.set_pieces import SetPieces  # noqa: E402
 
 YOLO_PATH = os.environ.get("YOLO_PATH", str(ROOT / "best.pt"))
 ANNOTATED_STREAM = os.environ.get("ANNOTATED_STREAM", "1") == "1"            # 0 = send data only, no video out of the pod
@@ -40,6 +42,8 @@ DONE_URL = os.environ.get("DONE_URL", "")                    # backend endpoint 
 FULL_TIME_STOP_SECONDS = float(os.environ.get("FULL_TIME_STOP_SECONDS", "300"))  # stop the pod this long after full time; 0 disables
 OCR_EVERY = float(os.environ.get("OCR_EVERY", "0.5"))        # seconds between scoreboard reads (~5 ms each on CPU)
 JPEG_QUALITY = int(os.environ.get("OUT_JPEG_QUALITY", "75"))
+OUT_WIDTH = int(os.environ.get("OUT_WIDTH", "0"))            # shrink the viewers' video to this width; 0 = as captured
+OUT_FPS = float(os.environ.get("OUT_FPS", "0"))              # cap the viewers' video frame rate; 0 = every frame
 YOLO_CONF = float(os.environ.get("YOLO_CONF", "0.3"))        # 0.1 picks up crowd/staff as referees on game footage
 DEVICE = os.environ.get("YOLO_DEVICE", "0")                  # "0" = first CUDA GPU, "cpu" for testing
 YOLO_ENABLED = os.environ.get("YOLO_ENABLED", "1") == "1"    # 0 = no YOLO: all stats still work (they come from the minimap)
@@ -81,6 +85,7 @@ class Shared:
 S = Shared()
 event_clients: set = set()
 CHECKER = GoalChecker()          # replaced at startup by GoalChecker.from_env (off unless GEMINI_API_KEY is set on RunPod)
+SET_PIECES = SetPieces()         # replaced at startup by SetPieces.from_env (offsides need OPENAI_API_KEY)
 
 
 def latest_frame():
@@ -94,6 +99,15 @@ def store_goal_check(event, result):
         event["check"] = result
         S.event_queue.append({"event": "goal_check", "time": event.get("time"), "team": event.get("team"),
                               "score": event.get("score"), **result})
+
+
+def add_set_piece(event):
+    """A corner or an offside, reported when play restarts (or when the image model answers)."""
+    event["time"] = round(event["time"] - (S.started_at or 0), 1)
+    event["timestamp"] = fmt(event["time"])
+    with S.lock:
+        S.state["events"].append(event)
+        S.event_queue.append(event)
 
 
 def view_ok(vt):
@@ -149,7 +163,8 @@ def match_loop():
         except Exception as e:                          # team names are extra: never let them break goals / clock
             print(f"[teams] {type(e).__name__}: {e}", flush=True)
             team_state = None
-        new_events = match.update(time.monotonic(), hud, reading)
+        now = time.monotonic()
+        new_events = match.update(now, hud, reading)
         for e in new_events:
             e["time"] = round(e["time"] - (S.started_at or 0), 1)   # seconds since the stream began
             e["timestamp"] = fmt(e["time"])
@@ -169,6 +184,11 @@ def match_loop():
                 S.full_time_at = time.time()
         for e in new_events:
             CHECKER.submit(e, latest_frame)        # no-op unless the re-check is on; never blocks this loop
+        try:
+            SET_PIECES.update(now, reading, snap, frame, home_attacks_right=S.state["home_attacks_right"],
+                              skip=any(e["event"] in ("period_end", "period_start", "full_time") for e in new_events))
+        except Exception as e:                          # extra too: goals and the clock must keep going
+            print(f"set pieces: {type(e).__name__}: {e}", flush=True)
 
 
 def analytics_loop():
@@ -193,6 +213,8 @@ def analytics_loop():
         t = time.monotonic()
         if mm["visible"]:
             period.update(mm)
+            if mm["ball"] is not None:
+                SET_PIECES.ball(t, mm["ball"])
         if not (active and mm["visible"]):
             with S.lock:
                 S.hud = mm["visible"]
@@ -229,7 +251,7 @@ def tracking_loop():
         device = DEVICE if DEVICE == "cpu" else int(DEVICE)
         tracker = Tracker(YOLO_PATH, device=device, conf=YOLO_CONF)
     S.state["ready"] = True
-    last_id, frames, t0 = 0, 0, time.time()
+    last_id, frames, t0, next_out = 0, 0, time.time(), 0.0
     while True:
         with S.lock:
             frame, fid, active = S.raw, S.raw_id, S.active and S.hud
@@ -245,8 +267,11 @@ def tracking_loop():
                 ball = [(x1 + x2) / 2, (y1 + y2) / 2]
             players_xy = [[(p["bbox"][0] + p["bbox"][2]) / 2, p["bbox"][3]] for p in tracks["players"].values()]
         jpg = None
-        if ANNOTATED_STREAM:
+        if ANNOTATED_STREAM and time.time() >= next_out:
+            next_out = time.time() + (1 / OUT_FPS if OUT_FPS > 0 else 0)
             out = tracker.draw_frame(frame, tracks) if tracks else frame
+            if 0 < OUT_WIDTH < out.shape[1]:
+                out = cv2.resize(out, (OUT_WIDTH, round(out.shape[0] * OUT_WIDTH / out.shape[1])), interpolation=cv2.INTER_AREA)
             ok, buf = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
             jpg = buf.tobytes() if ok else None
         with S.lock:
@@ -359,8 +384,9 @@ async def push_events():
 
 @app.on_event("startup")
 async def startup():
-    global CHECKER
+    global CHECKER, SET_PIECES
     CHECKER = GoalChecker.from_env(on_result=store_goal_check)
+    SET_PIECES = SetPieces.from_env(on_event=add_set_piece)
     threading.Thread(target=tracking_loop, daemon=True).start()
     threading.Thread(target=match_loop, daemon=True).start()
     threading.Thread(target=analytics_loop, daemon=True).start()
@@ -445,5 +471,5 @@ async def stream(vt: str = Query("")):
                 last = jpg
                 yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                        + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
-            await asyncio.sleep(0.03)
+            await asyncio.sleep(0.005)      # short, so a 30 fps source is not thinned out
     return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame")

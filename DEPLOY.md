@@ -10,7 +10,7 @@ in the site, a second Go live, password reset by link, 57 API checks.
 
 **Not tested** (needs your accounts or hardware): the RunPod calls (`create_pod`, start, stop), the worker Docker
 image (never built, see step 1), Render, Postgres (the code path exists, never run against a server), Vercel,
-the Pi's hotspot page on a real Pi (the page itself was tested with fake networks), a real capture card.
+the box's hotspot and Wi-Fi joining on a real Pi (the page and Bluetooth were tested with fake networks), a real capture card.
 
 ## Accounts you need
 Render (sign in with GitHub) · Vercel · RunPod (add some credit, create an API key) · a container registry
@@ -27,15 +27,28 @@ Render (sign in with GitHub) · Vercel · RunPod (add some credit, create an API
    `PUBLIC_URL` and `WEB_URL` for now. After the first deploy, copy the service URL into `PUBLIC_URL`, then redeploy.
 3. **Vercel**: New project, this repo, Root Directory `webapp`, environment variable `API_ORIGIN` = the Render URL.
    Copy the Vercel URL into Render's `WEB_URL`.
-4. **Make your box**: `curl -X POST https://<api>/api/admin/devices -H "X-Admin-Token: <ADMIN_TOKEN from Render>"`
-   gives `device_id` and `secret`. Write both on the label.
-5. **The Pi**: Raspberry Pi OS Bookworm; copy the `pi/` folder (with its `wheels/` from `make_wheelhouse.py`),
-   `bash setup.sh`, edit `pi/config.json`: `backend_url` = the Render URL, `device_id`, `device_secret`, `source` =
-   your capture card index. `sudo systemctl start football-portal football-stream`.
-6. **First test**: power the Pi where it knows no Wi-Fi network. After about a minute a network called `FastBox-<last 4 of
-   the id>` appears (password = the secret). Join it from a phone, pick your home Wi-Fi on the page that opens.
-   On the site: sign up, `Add a FastBox`, type or scan the label, wait for "online", switch the console on,
-   Go live. The first RunPod start downloads the image (several minutes); later starts are faster.
+4. **Make boxes**: admin panel, *Streamers & Devices*, **Add Boxes**. Random codes or your own; then print the labels (each has
+   a QR code) or save the CSV. The secrets are stored hashed, so they are shown only once.
+5. **The Pi, once**: Raspberry Pi OS Bookworm or newer, copy the `pi/` folder to it, `bash setup.sh` (`FASTBOX_COUNTRY=GB` in front
+   for another Wi-Fi country, default NG). It installs one service, `fastbox`, that runs Bluetooth set-up, Wi-Fi, the fallback
+   hotspot and the streamer from power-on. Settings for every box: `/etc/fastbox/config.json`.
+6. **More boxes**: on the finished Pi run `sudo bash prepare-image.sh`. It wipes everything personal, switches SSH off and powers
+   off. Copy that card for each new Pi. Every copy is blank; stick any printed label on it. Nothing is typed on the Pi.
+7. **What the customer does**: scan the label (or type its codes at `/setup`), sign up, *Claim box*, *Connect by Bluetooth*, choose the
+   Wi-Fi. The box gets its ID from the website during this. Changing Wi-Fi later is the same thing again.
+
+### How set-up works
+- **Bluetooth** needs Chrome or Edge on Android, Windows or macOS. No iPhone browser has Web Bluetooth. Those phones use the box's
+  own Wi-Fi, which opens after about 45 s without a network: `FastBox-xxxx`, password `fastbox-setup` on a blank box, the
+  label's secret on one that was set up before.
+- The browser and box encrypt everything they send (`pi/ble.py`). A box that was set up only answers someone who has its secret;
+  8 wrong tries lock it for 10 minutes. A blank box can be set up by whoever is near it first.
+- A box that is online can be found over Bluetooth for 15 minutes after power-on, and always when it has no network.
+- **Resold or returned box**: Unpair it in the admin panel; the same label works for the next owner. **Lost label**: Unpair, then
+  *New label*; the box notices its old secret is refused and goes back into set-up mode.
+- On the box: `fastbox status`, `sudo fastbox reset` (blank again), `journalctl -u fastbox -f`.
+- Testing without a console: set `"fallback_source"` in the config to a video file. `prepare-image.sh` refuses to go on with that set,
+  because viewers could bet on a recording.
 
 ## Redeploying later: `python deploy.py`
 One command redeploys both halves:
@@ -78,6 +91,23 @@ the Vercel account to have access to `megatronwatts`'s GitHub.
 To show the live site without paying for RunPod: on Render set `LAPTOP_WORKER_DEVICES=<box id>` and run
 `python demo/run_demo.py --api https://<your-api>.onrender.com --box <id>:<code>` on the laptop (details in
 `demo/README.md`). Remove the setting to go back to RunPod pods for that box.
+
+## Corners and offsides (OpenAI image model)
+
+Match start, goals, half time, second half and full time come from the scoreboard and need no key. For corners and
+offsides (`gpu/set_pieces.py`) the worker notices that play stopped (the game clock slows down), drops the stoppages where
+the score went up, and reports a corner straight away if the minimap shows the ball in the corner arc. For the other
+stoppages it sends 3 to 12 screenshots to OpenAI. Events are `corner` and `offside`, added when play restarts.
+
+- Key: `gpu/openai_key.py` (one line, `OPENAI_API_KEY = "..."`) is used automatically. Git ignores it, so a fresh clone
+  does not have it, and an image built on this laptop contains it: keep that image private.
+- Or the `OPENAI_API_KEY` variable, which wins over the file. RunPod: put it in the API's `WORKER_ENV` on Render, `{"OPENAI_API_KEY": "<your key>"}` (one JSON
+  object, together with any other settings there). Laptop demo: set it in the terminal before `python demo/run_demo.py`.
+  Never commit it or paste it in chat.
+- Model: `gpt-6-luna` by default, change with `OPENAI_MODEL`. `OPENAI_MAX_CALLS` (150) caps the requests per worker.
+- No key: corners found on the minimap are still reported, offsides are not.
+- Measure it on a recording: `python set_piece_probe.py videoplayback.mp4` (add `--dry` to spend nothing).
+- Check the code: `python site/tools/test_set_pieces.py` (fake OpenAI).
 
 ## Gemini goal re-check (optional, RunPod only)
 

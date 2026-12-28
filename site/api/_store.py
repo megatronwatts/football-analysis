@@ -226,6 +226,11 @@ def device(did):
     return one("SELECT * FROM devices WHERE id = ?", (did,))
 
 
+def device_any_case(did):
+    """The same box however its id was typed ("fb-7k2m9q" for FB-7K2M9Q)."""
+    return device(did) or one("SELECT * FROM devices WHERE LOWER(id) = LOWER(?)", (did,))
+
+
 def devices_of(uid):
     return run("SELECT id, name, pod_id, created, live_until, last_seen, signal FROM devices WHERE owner_id = ? ORDER BY created",
                (uid,))

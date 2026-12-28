@@ -1,8 +1,9 @@
 "use client";
 import { useState } from "react";
 import { aapi, ago, dateOf } from "@/lib/adminApi";
-import { Empty, ErrorLine, Modal, PageHead, Person, Pill, Tabs, useAct, useAdminData } from "@/components/admin/ui";
+import { Empty, ErrorLine, Icon, Modal, PageHead, Person, Pill, Tabs, useAct, useAdminData } from "@/components/admin/ui";
 import { can, useMe } from "@/components/admin/Shell";
+import { AddBoxes, type BoxLabel, Labels } from "@/components/admin/Boxes";
 
 type Dev = { id: string; serial: string; name: string; handle: string; claimed: boolean; last_seen: number; online: boolean; signal: boolean; pod_id: string | null };
 type Streamer = { id: string; name: string; handle: string; email: string; kyc: string; joined: number };
@@ -22,9 +23,22 @@ function DeviceList() {
   const { data, error, reload } = useAdminData<{ items: Dev[] }>(`/api/admin/devices?q=${encodeURIComponent(q)}`);
   const { me } = useMe();
   const [unpair, setUnpair] = useState<Dev | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [labels, setLabels] = useState<BoxLabel[] | null>(null);
+  const { act, busy } = useAct(reload);
+  const write = can(me.role, "support");
+  const newSecret = (d: Dev) => {
+    if (!window.confirm(`Make a new secret for ${d.serial}? Its old label stops working.`)) return;
+    act(async () => setLabels((await aapi<{ boxes: BoxLabel[] }>(`/api/admin/boxes/${encodeURIComponent(d.id)}/secret`, { method: "POST" })).boxes));
+  };
+  const remove = (d: Dev) => {
+    if (window.confirm(`Delete ${d.serial}? Its label stops working. This cannot be undone.`))
+      act(() => aapi(`/api/admin/boxes/${encodeURIComponent(d.id)}`, { method: "DELETE" }), "Box deleted");
+  };
   return (
     <>
-      <div className="ad-filter"><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search owner or serial" aria-label="Search devices" maxLength={60} /></div>
+      <div className="ad-filter"><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search owner or serial" aria-label="Search devices" maxLength={60} />
+        {write && <button type="button" className="ad-btn red" style={{ height: 46 }} onClick={() => setAdding(true)}><Icon name="plus" size={18} /> Add Boxes</button>}</div>
       <ErrorLine error={error} />
       <div className="ad-tablewrap"><table className="ad-table">
         <thead><tr><th>Owner</th><th>Serial</th><th>Last Seen</th><th>Picture</th><th>Status</th><th>Action</th></tr></thead>
@@ -32,9 +46,13 @@ function DeviceList() {
           <tr key={d.id}>
             <td>{d.claimed ? <Person name={d.name} handle={d.handle} /> : <span className="muted">Not registered</span>}</td><td className="mono">{d.serial}</td><td>{ago(d.last_seen)}</td>
             <td>{d.online ? (d.signal ? "Video signal" : "No signal") : "–"}</td><td><Pill>{d.online ? "Connected" : "Disconnected"}</Pill></td>
-            <td>{d.claimed && can(me.role, "support") ? <button type="button" className="ad-link red" onClick={() => setUnpair(d)}>Unpair</button> : <span className="muted">view</span>}</td>
+            <td>{!write ? <span className="muted">view</span> : d.claimed ? <button type="button" className="ad-link red" onClick={() => setUnpair(d)}>Unpair</button>
+              : <><button type="button" className="ad-link dark" disabled={busy} onClick={() => newSecret(d)}>New label</button>
+                {!d.last_seen && <button type="button" className="ad-link red" disabled={busy} onClick={() => remove(d)}>Delete</button>}</>}</td>
           </tr>))}</tbody>
       </table>{data && data.items.length === 0 && <Empty>No devices yet.</Empty>}</div>
+      {adding && <AddBoxes onClose={() => setAdding(false)} onMade={(b) => { setAdding(false); setLabels(b); reload(); }} />}
+      {labels && <Labels boxes={labels} onClose={() => setLabels(null)} />}
       {unpair && <UnpairModal d={unpair} onClose={() => setUnpair(null)} done={reload} />}
     </>
   );

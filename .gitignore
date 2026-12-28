@@ -24,6 +24,7 @@ demo/.state/
 .env.*
 !.env.example
 secrets.json
+gpu/openai_key.py
 backend/devices.json
 backend/results/
 *.db

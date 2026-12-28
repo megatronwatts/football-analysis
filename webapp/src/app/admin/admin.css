@@ -244,3 +244,22 @@
   .ad-head h1 { font-size: 26px; } :root .ad .ad-filter input, :root .ad .ad-filter select { min-width: 0; flex: 1; }
 }
 @media (max-width: 520px) { .ad-cards { grid-template-columns: 1fr; } .ad-authcard { padding: 26px 20px 22px; } .ad-detail dl, .ad-dl { grid-template-columns: 1fr; } }
+
+/* ---- adding boxes and printing their labels ---- */
+.ad-boxes { display: flex; flex-direction: column; gap: 16px; }
+.ad-boxes label { display: flex; flex-direction: column; gap: 6px; font-weight: 600; margin: 0; flex: 1; min-width: 0; }
+:root .ad .ad-boxes input { height: 48px; min-height: 0; border-radius: 10px; border: 0; background: var(--input); color: var(--text); padding: 0 14px; width: 100%; }
+.ad-boxes .ad-link { align-self: flex-start; padding-left: 0; }
+.ad-boxrow { display: flex; gap: 12px; }
+.ad-labels { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.ad-label { display: flex; gap: 12px; align-items: center; background: #fff; color: #000; border: 1px solid #bbb; border-radius: 8px; padding: 10px; break-inside: avoid; }
+.ad-label svg { width: 104px; height: 104px; flex: none; }
+.ad-label div { display: flex; flex-direction: column; min-width: 0; } .ad-label small { color: #555; font-size: 11px; margin-top: 4px; }
+.ad-label code { font: 700 15px ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+@media print {
+  body:has(.ad-labels) * { visibility: hidden; }
+  body:has(.ad-labels) .ad-labels, body:has(.ad-labels) .ad-labels * { visibility: visible; }
+  body:has(.ad-labels) .ad-overlay { position: absolute; inset: 0; display: block; padding: 0; background: none; overflow: visible; }
+  body:has(.ad-labels) .ad-modal { position: static; max-height: none; overflow: visible; width: 100%; border: 0; padding: 0; }
+  .ad-labels { position: absolute; top: 0; left: 0; right: 0; grid-template-columns: repeat(2, 85mm); gap: 4mm; }
+}

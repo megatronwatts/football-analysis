@@ -275,6 +275,15 @@ def hosted_main(a, video):
     creds = {"X-Device-Id": box_id, "X-Device-Secret": box_secret}
 
     code, info = http_json("GET", api + "/api/device/laptop-worker", headers=creds)
+    if code == 403 and a.no_box:                # wait for the setting instead of stopping
+        say(f"waiting for LAPTOP_WORKER_DEVICES = {box_id} on the API's host (Render -> Environment)...")
+        while code != 200:
+            time.sleep(10)
+            try:
+                code, info = http_json("GET", api + "/api/device/laptop-worker", headers=creds)
+            except Exception:
+                pass                            # the API restarts while it redeploys
+        say("the API now accepts this laptop as the worker")
     if code == 401:
         die(f"the API does not accept box {box_id} with that pairing code.")
     if code == 403:
@@ -286,7 +295,7 @@ def hosted_main(a, video):
                   "FIRST_FRAME_TIMEOUT": "86400", "IDLE_STOP_SECONDS": "300", "FULL_TIME_STOP_SECONDS": "60",
                   "PYTHONUNBUFFERED": "1"}
     port = a.worker_port
-    if not port_free(port) or not port_free(PI_PORT):
+    if not port_free(port) or not (a.no_box or port_free(PI_PORT)):
         die(f"port {port} (worker) or {PI_PORT} (fake box) is already in use. Close what is using it, then run again.")
 
     worker = {}
@@ -312,7 +321,9 @@ def hosted_main(a, video):
         if not public:
             die("the tunnel did not give an address. See demo/.state/tunnel.log")
     say(f"worker address: {public}")
-    end = time.time() + 90                      # a new tunnel's name takes a few seconds to reach the internet
+    # A new trycloudflare name can take 4 to 8 minutes to exist (github.com/cloudflare/cloudflared/issues/1835)
+    say("waiting for that address to work on the internet (this can take up to 15 minutes)...")
+    end = time.time() + 900
     while True:
         try:
             if http_json("GET", public + "/health", timeout=10)[1].get("ok"):
@@ -321,7 +332,7 @@ def hosted_main(a, video):
             pass
         if time.time() > end:
             die(f"{public} does not reach the worker yet. See demo/.state/tunnel.log, or run again.")
-        time.sleep(3)
+        time.sleep(15)
 
     def register():
         code, out = http_json("POST", api + "/api/device/laptop-worker", {"url": public}, creds, timeout=60)
@@ -350,24 +361,27 @@ def hosted_main(a, video):
                 say(f"could not reach the API just now ({e}); will retry")
     threading.Thread(target=keep_registered, daemon=True).start()
 
+    if a.no_box:
+        say("no fake box: a real Raspberry Pi with this box id sends the video")
     pi_cfg = {"backend_url": api, "device_id": box_id, "device_secret": box_secret, "source": str(video),
               "width": 1280, "height": 720, "fps": a.fps, "jpeg_quality": 75, "local_port": PI_PORT,
               "signal_start_after_s": 2, "signal_lost_after_s": 20, "heartbeat_s": 5}
-    (STATE / "pi.json").write_text(json.dumps(pi_cfg))
-    say("starting the fake box (reads the video as its camera)...")
-    start("pi", [sys.executable, str(ROOT / "pi" / "stream.py"), "--config", str(STATE / "pi.json")], dict(os.environ, PYTHONUNBUFFERED="1"))
-    follow(STATE / "pi.log", "[box ] ", lambda l: l.strip() != "")
+    if not a.no_box:
+        (STATE / "pi.json").write_text(json.dumps(pi_cfg))
+        say("starting the fake box (reads the video as its camera)...")
+        start("pi", [sys.executable, str(ROOT / "pi" / "stream.py"), "--config", str(STATE / "pi.json")], dict(os.environ, PYTHONUNBUFFERED="1"))
+        follow(STATE / "pi.log", "[box ] ", lambda l: l.strip() != "")
     follow(STATE / "worker.log", "[work] ", lambda l: "Traceback" in l or "Error" in l or "stopping" in l)
 
     link = f"{site}/setup?id={box_id}&code={box_secret}" if site else "<your site>/setup  (Box ID and code below)"
     print(f"""
 ==================================================================================
- FastBet LIVE demo: this laptop is the box and the GPU worker.     (Ctrl+C stops it)
+ FastBet LIVE demo: this laptop is {'the GPU worker' if a.no_box else 'the box and the GPU worker'}.     (Ctrl+C stops it)
 
    Site:     {site or 'your Vercel site'}
    API:      {api}
    Worker:   {public}   (tunnel to this laptop)
-   Camera:   {video.name}
+   Camera:   {'the Raspberry Pi' if a.no_box else video.name}
 
    On the website: sign up (or log in) -> claim the box ->
                 Box ID        {box_id}
@@ -408,6 +422,7 @@ def main():
     ap.add_argument("--fps", type=int, default=10, help="frames per second the fake box sends (default 10)")
     ap.add_argument("--api", help="LIVE mode: https address of the hosted API (Render); this laptop plays the box and the worker")
     ap.add_argument("--box", help="LIVE mode: <box id>:<pairing code> of a box registered on that API")
+    ap.add_argument("--no-box", action="store_true", help="LIVE mode: no fake box, a real Raspberry Pi streams; this laptop is only the worker")
     ap.add_argument("--admin-token", help="LIVE mode: the API's ADMIN_TOKEN, to make a box when you have none")
     ap.add_argument("--site", help="LIVE mode: your front end's address (only used to print links)")
     ap.add_argument("--public-url", help="LIVE mode: https address that already reaches this laptop's worker (skips cloudflared)")

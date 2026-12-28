@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api, getToken, saveSession } from "@/lib/api";
+import { hasLabel } from "@/lib/boxLabel";
 import { BRAND, BOX } from "./Logo";
 import { SplitShell } from "./SplitShell";
 
@@ -20,7 +21,7 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (getToken()) router.replace("/dashboard");
+    if (getToken()) router.replace(hasLabel() ? "/setup" : "/dashboard");
     else if (window.location.search.includes("expired")) setError("Please sign in again.");
   }, [router]);
 
@@ -36,7 +37,7 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
         body: { email: email.trim(), password, ...(signup && name.trim() ? { name: name.trim() } : {}) },
       });
       saveSession(r.token, r.email, remember);
-      router.replace(signup ? "/setup" : "/dashboard");
+      router.replace(signup || hasLabel() ? "/setup" : "/dashboard");
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);

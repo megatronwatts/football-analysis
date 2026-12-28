@@ -284,17 +284,19 @@ async def claim(request: Request, user=Depends(current_user)):
     body = await request.json()
     did, secret = str(body.get("device_id", "")).strip(), str(body.get("secret", "")).strip()
     name = str(body.get("name", "")).strip()[:60]
-    key = "claim:" + user["id"]
-    if limiter.blocked(key):
+    keys = ["claim:" + user["id"], "claimip:" + client_ip(request), "claimbox:" + did.lower()[:40]]
+    if any(limiter.blocked(k) for k in keys):
         raise HTTPException(429, "too many failed attempts; wait a few minutes")
-    d = db.device(did) if DEVICE_RE.match(did) else None
+    d = db.device_any_case(did) if DEVICE_RE.match(did) else None
     if not d or not sec.check_secret(secret, d and d["secret_salt"], d and d["secret_hash"]):
-        limiter.failed(key)
+        for k in keys:
+            limiter.failed(k)
         raise HTTPException(400, "device id or pairing code is wrong")
     if d["owner_id"] and d["owner_id"] != user["id"]:
         raise HTTPException(409, "this device is registered to another account")
+    did = d["id"]                                      # as we stored it: the box is given exactly this id
     db.set_owner(did, user["id"], name or d["name"] or did)
-    return {"ok": True, "devices": my_devices(user["id"])}
+    return {"ok": True, "device_id": did, "devices": my_devices(user["id"])}
 
 
 @app.delete("/api/devices/{device_id}")

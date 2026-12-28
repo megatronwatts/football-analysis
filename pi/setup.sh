@@ -1,55 +1,72 @@
 #!/usr/bin/env bash
-# One-time setup on the Pi 5. Installs from pi/wheels (offline) if present, else from the internet.
+# Installs the FastBox software on a Raspberry Pi 5 (Raspberry Pi OS Bookworm or newer). Run once per master card:
+#     bash setup.sh
+# Safe to run again to update. The box starts blank: its id and secret come from the website during set-up.
+# Wi-Fi country (radio rules): FASTBOX_COUNTRY=GB bash setup.sh        default NG
 set -euo pipefail
 cd "$(dirname "$0")"
+SRC=$(pwd)
+[ "$(id -u)" = 0 ] || exec sudo FASTBOX_COUNTRY="${FASTBOX_COUNTRY:-NG}" bash "$SRC/setup.sh"
 
-python3 -m venv .venv
-if [ -d wheels ]; then
-  .venv/bin/pip install --no-index --find-links wheels -r requirements.txt
-else
-  .venv/bin/pip install -r requirements.txt
-fi
+echo "== system packages"
+apt-get update -q
+apt-get install -y -q python3-venv python3-dbus python3-gi python3-cryptography bluez network-manager dnsmasq-base rfkill
 
-[ -f config.json ] || cp config.example.json config.json
+echo "== files"
+id fastbox >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin --groups video fastbox
+install -d -m 755 /opt/fastbox /etc/fastbox
+install -m 644 stream.py portal.py ble.py requirements.txt /opt/fastbox/
+install -m 755 fastbox.py /opt/fastbox/
+sed -i 's/\r$//' /opt/fastbox/*.py /opt/fastbox/requirements.txt
+ln -sf /opt/fastbox/fastbox.py /usr/local/bin/fastbox
+[ -f /etc/fastbox/config.json ] || install -m 644 config.example.json /etc/fastbox/config.json
+[ -d /opt/fastbox/.venv ] || python3 -m venv /opt/fastbox/.venv
+# wheels/ (from make_wheelhouse.py) is used when it is there, else the internet
+/opt/fastbox/.venv/bin/pip install -q $([ -d wheels ] && echo --no-index --find-links wheels) -r /opt/fastbox/requirements.txt
 
-# Auto-start on boot
-sudo tee /etc/systemd/system/football-stream.service >/dev/null <<UNIT
+echo "== radio"
+command -v raspi-config >/dev/null && raspi-config nonint do_wifi_country "${FASTBOX_COUNTRY:-NG}" || true
+rfkill unblock wifi bluetooth || true
+systemctl enable -q --now bluetooth NetworkManager
+# While the hotspot is up every name resolves to the box, so a phone's sign-in prompt opens the setup page
+install -d /etc/NetworkManager/dnsmasq-shared.d
+echo "address=/#/10.42.0.1" > /etc/NetworkManager/dnsmasq-shared.d/fastbox-portal.conf
+
+echo "== service"
+for old in football-stream football-portal; do
+  systemctl disable -q --now $old 2>/dev/null || true
+  rm -f /etc/systemd/system/$old.service
+done
+cat > /etc/systemd/system/fastbox.service <<'UNIT'
 [Unit]
-Description=Football HDMI streamer
-After=network-online.target
-Wants=network-online.target
+Description=FastBox (Bluetooth set-up, Wi-Fi, streaming)
+After=dbus.service bluetooth.service NetworkManager.service
+Wants=bluetooth.service NetworkManager.service
+StartLimitIntervalSec=0
 
 [Service]
-User=$USER
-WorkingDirectory=$(pwd)
-ExecStart=$(pwd)/.venv/bin/python stream.py
+# a copied card has no SSH host keys of its own yet
+ExecStartPre=-/usr/bin/ssh-keygen -A
+ExecStart=/usr/bin/python3 -u /opt/fastbox/fastbox.py run
 Restart=always
 RestartSec=3
+StateDirectory=fastbox
+StateDirectoryMode=0700
+RuntimeDirectory=fastbox
+RuntimeDirectoryMode=0755
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
 
 [Install]
 WantedBy=multi-user.target
 UNIT
-# First-time Wi-Fi setup: when the box has no network for ~45 s it opens its own hotspot "FastBox-<last 4 of the
-# box id>" (password = the pairing code on the label) with a setup page. Needs root to control NetworkManager.
-sudo mkdir -p /etc/NetworkManager/dnsmasq-shared.d
-# every name resolves to the box while the hotspot is up, so a phone's sign-in prompt opens the setup page
-echo "address=/#/10.42.0.1" | sudo tee /etc/NetworkManager/dnsmasq-shared.d/fastbox-portal.conf >/dev/null
-sudo tee /etc/systemd/system/football-portal.service >/dev/null <<UNIT
-[Unit]
-Description=FastBox Wi-Fi setup portal
-After=NetworkManager.service
-Wants=NetworkManager.service
-
-[Service]
-WorkingDirectory=$(pwd)
-ExecStart=$(pwd)/.venv/bin/python portal.py run
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-sudo systemctl daemon-reload
-sudo systemctl enable football-stream.service football-portal.service
-echo "Edit pi/config.json: backend_url (your API's https URL), device_id and device_secret (from the box's label)."
-echo "Then: sudo systemctl start football-portal football-stream"
+systemctl daemon-reload
+systemctl enable -q fastbox
+systemctl restart fastbox
+sleep 4
+systemctl is-active --quiet fastbox || { journalctl -u fastbox -n 30 --no-pager; echo "FAILED: the service is not running"; exit 1; }
+echo
+fastbox status || true
+echo "INSTALLED. The box runs by itself from now on, also after a power cut."
+echo "To make a master card for more boxes: sudo bash prepare-image.sh"

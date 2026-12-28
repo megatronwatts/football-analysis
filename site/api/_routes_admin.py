@@ -17,7 +17,7 @@ import secrets
 import time
 from collections import defaultdict
 
-from fastapi import Depends, Header, HTTPException, Request
+from fastapi import Body, Depends, Header, HTTPException, Request
 
 import _cash as cash
 import _ledger as ledger
@@ -46,6 +46,16 @@ PERMS = {
     "disputes.resolve": ("super", "finance", "support"),
     "admins": ("super",),
 }
+
+
+BOX_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,40}$")
+BOX_SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{8,40}$")
+LABEL_CHARS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"         # no 0/O, 1/I/L: these are read off a sticker
+MAX_BATCH = 50
+
+
+def label_code(n):
+    return "".join(secrets.choice(LABEL_CHARS) for _ in range(n))
 
 
 def session_key():
@@ -486,6 +496,74 @@ def setup(app, d):
         if q:
             items = [i for i in items if q in (i["name"] + i["handle"] + i["serial"]).lower()]
         return {"items": items}
+
+    # Making boxes: the id and secret exist here first and on a printed label. The box itself is blank; it is given them
+    # over Bluetooth when its owner sets it up, so nobody has to open a new Pi. Secrets are stored hashed: shown once.
+    @app.post("/api/admin/boxes")
+    def add_boxes(request: Request, body: dict = Body(...), a=Depends(need("devices.write"))):
+        """{"boxes": [{"id", "secret"}]} for codes you choose (an empty one is made up), or {"count": n} for random ones."""
+        if isinstance(body.get("boxes"), list):
+            want = [(str((b or {}).get("id") or "").strip(), str((b or {}).get("secret") or "").strip())
+                    for b in body["boxes"] if isinstance(b, dict)]
+        else:
+            try:
+                want = [("", "")] * int(body.get("count") or 0)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "count must be a number")
+        if not 1 <= len(want) <= MAX_BATCH:
+            raise HTTPException(400, f"add between 1 and {MAX_BATCH} boxes at a time")
+        made, seen = [], set()
+        for did, secret in want:                          # check them all before storing any
+            while not did:
+                new = "FB-" + label_code(6)
+                did = "" if new.lower() in seen or db.device_any_case(new) else new
+            secret = secret or label_code(10)
+            if not BOX_ID_RE.match(did):
+                raise HTTPException(400, f"box ID {did[:40]!r}: use 3 to 40 letters, numbers, - or _")
+            if not BOX_SECRET_RE.match(secret):
+                raise HTTPException(400, f"secret for {did}: use 8 to 40 letters, numbers, - or _")
+            if len(set(secret)) < 4 or secret.lower() == did.lower() or secret in "01234567890123456789":
+                raise HTTPException(400, f"secret for {did} is too easy to guess")
+            if did.lower() in seen or db.device_any_case(did):
+                raise HTTPException(409, f"box ID {did} already exists")
+            seen.add(did.lower())
+            made.append({"id": did, "secret": secret})
+        rows = []
+        for m in made:
+            salt = sec.new_salt()
+            rows.append((m["id"], salt, sec.hash_secret(m["secret"], salt), db.now()))
+        with db.transaction() as t:
+            for r in rows:
+                t.run("INSERT INTO devices (id, secret_salt, secret_hash, owner_id, name, pod_id, created) "
+                      "VALUES (?, ?, ?, NULL, '', NULL, ?)", r)
+        audit(a, "boxes_added", "device", made[0]["id"], {"ids": [m["id"] for m in made]}, client_ip(request))
+        return {"boxes": made}
+
+    @app.post("/api/admin/boxes/{did}/secret")
+    def new_box_secret(did: str, request: Request, a=Depends(need("devices.write"))):
+        """A lost label: make a new secret. A box already set up is refused by the API after this, which puts it back
+        into set-up mode by itself, so it can be registered again with the new label."""
+        dev = db.device(did)
+        if not dev:
+            raise HTTPException(404, "no such box")
+        if dev["owner_id"]:
+            raise HTTPException(409, "unpair the box from its owner first")
+        secret, salt = label_code(10), sec.new_salt()
+        db.run("UPDATE devices SET secret_salt = ?, secret_hash = ? WHERE id = ?", (salt, sec.hash_secret(secret, salt), did))
+        audit(a, "box_secret_reset", "device", did, {}, client_ip(request))
+        return {"boxes": [{"id": did, "secret": secret}]}
+
+    @app.delete("/api/admin/boxes/{did}")
+    def delete_box(did: str, request: Request, a=Depends(need("devices.write"))):
+        """Only for a mistake: a box that was never registered and never switched on."""
+        dev = db.device(did)
+        if not dev:
+            raise HTTPException(404, "no such box")
+        if dev["owner_id"] or dev["last_seen"]:
+            raise HTTPException(409, "this box has been used, so it cannot be deleted")
+        db.run("DELETE FROM devices WHERE id = ? AND owner_id IS NULL AND last_seen = 0", (did,))
+        audit(a, "box_deleted", "device", did, {}, client_ip(request))
+        return {"ok": True}
 
     @app.post("/api/admin/devices/{did}/unpair")
     async def unpair(did: str, request: Request, a=Depends(need("devices.write"))):

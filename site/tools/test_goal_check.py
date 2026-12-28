@@ -112,7 +112,7 @@ else:
     CALLS.clear()
     port = 8765
     env = dict(os.environ, YOLO_ENABLED="0", YOLO_DEVICE="cpu", ANNOTATED_STREAM="0", PYTHONUNBUFFERED="1", IDLE_STOP_SECONDS="0",
-               GEMINI_API_KEY="k-secret", RUNPOD_POD_ID="pod-1", GEMINI_BASE_URL=BASE, GOAL_CHECK_GAP="0.3", GEMINI_MODEL="gemini-test")
+               OPENAI_API_KEY="", GEMINI_API_KEY="k-secret", RUNPOD_POD_ID="pod-1", GEMINI_BASE_URL=BASE, GOAL_CHECK_GAP="0.3", GEMINI_MODEL="gemini-test")
     logf = open(ROOT / "demo" / ".state" / "goal-check-worker.log", "wb") if (ROOT / "demo" / ".state").exists() else subprocess.DEVNULL
     w = subprocess.Popen([sys.executable, "-m", "uvicorn", "gpu.worker:app", "--port", str(port), "--log-level", "warning"],
                          cwd=ROOT, env=env, stdout=logf, stderr=subprocess.STDOUT)

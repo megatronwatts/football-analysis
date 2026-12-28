@@ -1,13 +1,11 @@
-"""First-time Wi-Fi setup for the box: its own hotspot and a setup page. Raspberry Pi OS Bookworm (NetworkManager).
+"""Wi-Fi for the box (NetworkManager), and the box's own hotspot with a setup page.
 
-    sudo .venv/bin/python portal.py run        what the service runs: when the box has no network for ~45 s it opens
-                                               a Wi-Fi hotspot "FastBox-<last 4 of the box id>"; the user joins it
-                                               from a phone, the setup page opens, they pick their home Wi-Fi.
-    python portal.py serve --fake              test the page on any machine: made-up networks, no nmcli, port 8081
+The hotspot is the way in for phones whose browser has no Web Bluetooth (every iPhone browser). fastbox.py opens it when the
+box has no network for a while. A box with an owner uses the label's secret as the hotspot password. A blank box does not know
+its label yet: its hotspot password is BLANK_PASSWORD (shown on the website) and the page also asks for the label's codes.
+The home Wi-Fi password goes straight to NetworkManager, which saves it for the next boot.
 
-The hotspot's Wi-Fi password is the box's pairing code (printed on its label), so only someone holding the box
-can reach the page. The page never shows or stores the home Wi-Fi password: it goes straight to NetworkManager,
-which saves it for the next boot. Standard library only.
+    python portal.py --fake [--blank]        test the page on any machine: made-up networks, no nmcli, port 8081
 """
 import argparse
 import html
@@ -17,11 +15,10 @@ import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
 HOTSPOT = "fastbox-hotspot"
-GRACE_S = 45          # offline this long before the hotspot opens (Wi-Fi often needs a moment after boot)
+NEW = "fastbox-joining"          # name of a Wi-Fi profile until it has worked
+BLANK_PASSWORD = "fastbox-setup"
 
 
 class State:
@@ -109,29 +106,59 @@ def stop_hotspot():
 
 
 def friendly(msg):
+    """-> (code for the website, sentence for people)"""
     m = msg.lower()
-    if "secrets were required" in m or "password" in m or "802-1x" in m or "4-way" in m:
-        return "That Wi-Fi password was not accepted. Check it and try again."
+    if "secrets were required" in m or "password" in m or "802-1x" in m or "4-way" in m or ".psk" in m:
+        return "wifi_password", "That Wi-Fi password was not accepted. Check it and try again."
     if "no network with ssid" in m or "not found" in m:
-        return "That network was not found. Move the box closer to your router and try again."
-    return "The box could not join that network. Check the name and password and try again."
+        return "wifi_not_found", "That network was not found. Move the box closer to your router and try again."
+    return "wifi_failed", "The box could not join that network. Check the name and password and try again."
 
 
-def join(ssid, password, hotspot):
-    """Leave the hotspot, join the home network. If that fails, open the hotspot again so the user can retry."""
-    S.set("joining")
-    time.sleep(2)                                   # let the phone get the "joining" page first
+def saved_wifi(ssid):
+    """Uuids of the saved profiles for this network."""
+    out = []
+    for line in sh("nmcli", "-t", "-f", "UUID,TYPE", "connection").stdout.splitlines():
+        uuid, typ = (split_terse(line) + [""])[:2]
+        if typ == "802-11-wireless":
+            got = sh("nmcli", "-g", "802-11-wireless.ssid", "connection", "show", uuid).stdout.rstrip("\n")
+            if (split_terse(got) or [""])[0] == ssid:
+                out.append(uuid)
+    return out
+
+
+def forget(ssid):
+    if not FAKE:
+        for uuid in saved_wifi(ssid):
+            sh("nmcli", "connection", "delete", uuid)
+
+
+def join(ssid, password, hidden=False):
+    """-> (ok, error code, message). The new profile only replaces a saved one after it worked, so a mistyped password
+    leaves the box on the network it had."""
     if FAKE:
         time.sleep(2)
-        ok, err = password != "wrong-password", "That Wi-Fi password was not accepted. Check it and try again."
-    else:
-        stop_hotspot()
-        args = ["nmcli", "device", "wifi", "connect", ssid, "ifname", wifi_iface()] + (["password", password] if password else [])
+        ok = password != "wrong-password"
+        return (True, "", "") if ok else (False, "wifi_password", friendly("password")[1])
+    stop_hotspot()
+    old = saved_wifi(ssid)
+    sh("nmcli", "connection", "delete", NEW)
+    if not hidden:                                  # right after a hotspot the list of networks is empty
+        scan()
+    args = ["nmcli", "--wait", "45", "device", "wifi", "connect", ssid, "ifname", wifi_iface(), "name", NEW]
+    args += (["password", password] if password else []) + (["hidden", "yes"] if hidden else [])
+    try:
         r = sh(*args, timeout=60)
-        ok, err = r.returncode == 0, friendly(r.stderr + r.stdout)
-        if not ok:
-            start_hotspot(*hotspot)
-    S.set("online" if ok else "failed", "" if ok else err)
+        ok, text = r.returncode == 0, r.stderr + r.stdout
+    except subprocess.TimeoutExpired:
+        ok, text = False, "timeout"
+    if not ok:
+        sh("nmcli", "connection", "delete", NEW)
+        return (False, *friendly(text))
+    for uuid in old:
+        sh("nmcli", "connection", "delete", uuid)
+    sh("nmcli", "connection", "modify", NEW, "connection.id", ssid, "connection.autoconnect-retries", "0")   # never give up
+    return True, "", ""
 
 
 # ---------------------------------------------------------------- the page
@@ -152,6 +179,7 @@ button.alt{background:transparent;border:1px solid #b5b5b5}.err{background:#4a1f
 <p class="muted">Choose your home Wi-Fi so the box can reach the internet. Box: <b>__BOX__</b></p>
 __ERROR__
 <form method="post" action="/connect" id="f">
+__LABEL__
 <label for="ssid">Wi-Fi network</label>
 <select id="ssid" name="ssid">__OPTIONS__<option value="__other__">Other / hidden network…</option></select>
 <div id="other" class="hide"><label for="ssid2">Network name</label><input id="ssid2" name="ssid_other" maxlength="32" autocapitalize="none" autocorrect="off"></div>
@@ -176,15 +204,24 @@ var misses=0;function poll(){fetch('/status').then(function(r){return r.json()})
 </script></main></body></html>"""
 
 
-def page(cfg, failed_msg=""):
+LABEL_FIELDS = """<label for="bid">Box ID (on the label)</label>
+<input id="bid" name="device_id" required maxlength="40" autocapitalize="characters" autocorrect="off" spellcheck="false">
+<label for="bsec">Secret (on the label)</label>
+<input id="bsec" name="device_secret" required maxlength="40" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off">"""
+
+
+def page(name, blank, failed_msg=""):
     opts = "".join(f'<option value="{html.escape(n["ssid"], quote=True)}">{html.escape(n["ssid"])}{" 🔒" if n["secure"] else ""}</option>'
                    for n in S.networks)
     err = f'<div class="err" role="alert">{html.escape(failed_msg)}</div>' if failed_msg else ""
-    return PAGE.replace("__BOX__", html.escape(cfg.get("device_id", "FastBox"))).replace("__OPTIONS__", opts).replace("__ERROR__", err)
+    out = PAGE.replace("__LABEL__", LABEL_FIELDS if blank else "").replace("__BOX__", html.escape(name))
+    return out.replace("__ERROR__", err).replace("__OPTIONS__", opts)
 
 
-def make_handler(cfg, hotspot):
+def make_handler(box):
     class H(BaseHTTPRequestHandler):
+        timeout = 20
+
         def log_message(self, *a):
             pass
 
@@ -202,82 +239,52 @@ def make_handler(cfg, hotspot):
                 return self.send(200, json.dumps(S.snapshot()), "application/json")
             snap = S.snapshot()
             # any other path serves the page, so phones' "is there internet?" probes open it as a sign-in page
-            self.send(200, page(cfg, snap["error"] if snap["state"] == "failed" else ""))
+            self.send(200, page(box.name(), not box.secret(), snap["error"] if snap["state"] == "failed" else ""))
 
         def do_POST(self):
             if not self.path.startswith("/connect"):
                 return self.send(404, "not found", "text/plain")
             n = min(int(self.headers.get("Content-Length") or 0), 4096)
             f = {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode(), keep_blank_values=True).items()}
-            ssid = (f.get("ssid_other") if f.get("ssid") == "__other__" else f.get("ssid", "")).strip()
-            pw = f.get("password", "")
-            if not 1 <= len(ssid.encode()) <= 32 or (pw and not 8 <= len(pw) <= 63):
-                S.set("failed", "Enter the network name, and a password of 8 to 63 characters (or none for an open network).")
-                return self.send(400, "bad input", "text/plain")
+            hidden = f.get("ssid") == "__other__"
+            req = {"ssid": (f.get("ssid_other", "") if hidden else f.get("ssid", "")).strip(), "password": f.get("password", ""),
+                   "hidden": hidden, "id": f.get("device_id", "").strip(), "secret": f.get("device_secret", "").strip()}
             if S.snapshot()["state"] == "joining":
                 return self.send(409, "already joining", "text/plain")
-            threading.Thread(target=join, args=(ssid, pw, hotspot), daemon=True).start()
             S.set("joining")
             self.send(200, json.dumps({"ok": True}), "application/json")
+
+            def work():
+                time.sleep(2)                       # let the phone get the answer before its network goes away
+                box.setup_from_page(req)
+            threading.Thread(target=work, daemon=True).start()
     return H
 
 
-def serve(cfg, port, hotspot):
-    srv = ThreadingHTTPServer(("0.0.0.0", port), make_handler(cfg, hotspot))
+def serve(box, port=80):
+    srv = ThreadingHTTPServer(("0.0.0.0", port), make_handler(box))
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
 
-def hotspot_login(cfg):
-    did, secret = cfg.get("device_id", "box"), cfg.get("device_secret") or cfg.get("device_password", "")
-    pw = secret if len(secret) >= 8 else "fastbox-" + secret       # WPA2 needs 8 to 63 characters
-    return f"FastBox-{did[-4:]}", pw[:63]
-
-
-def run(cfg, port):
-    hotspot, srv, offline_since = hotspot_login(cfg), None, None
-    print(f"portal: watching the connection; hotspot will be '{hotspot[0]}'", flush=True)
-    while True:
-        if is_online():
-            offline_since = None
-            if srv:
-                print("portal: online, closing the hotspot", flush=True)
-                srv.shutdown()
-                stop_hotspot()
-                srv = None
-            time.sleep(10)
-            continue
-        offline_since = offline_since or time.time()
-        if srv is None and time.time() - offline_since > GRACE_S:
-            S.networks = scan()                          # scan before the hotspot takes the radio
-            S.set("idle")
-            if start_hotspot(*hotspot):
-                srv = serve(cfg, port, hotspot)
-                print(f"portal: hotspot '{hotspot[0]}' is up; setup page on port {port}", flush=True)
-            else:
-                print("portal: could not start the hotspot (is this NetworkManager? are we root?)", flush=True)
-                offline_since = time.time()
-        time.sleep(5)
-
-
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["run", "serve"])
-    ap.add_argument("--config", default=str(HERE / "config.json"))
-    ap.add_argument("--port", type=int, default=80)
-    ap.add_argument("--fake", action="store_true", help="no nmcli: show made-up networks (for testing the page)")
+    ap.add_argument("--fake", action="store_true", required=True)
+    ap.add_argument("--blank", action="store_true")
+    ap.add_argument("--port", type=int, default=8081)
     a = ap.parse_args()
-    FAKE = a.fake
-    try:
-        cfg = json.load(open(a.config))
-    except (FileNotFoundError, ValueError):
-        cfg = {}
-    if a.mode == "serve":
-        S.networks = scan()
-        port = a.port if a.port != 80 or not FAKE else 8081
-        serve(cfg, port, hotspot_login(cfg))
-        print(f"setup page: http://localhost:{port}   (Ctrl+C to stop)", flush=True)
-        while True:
-            time.sleep(60)
-    run(cfg, a.port)
+    FAKE = True
+
+    class FakeBox:
+        def name(self): return "FastBox-TEST"
+        def secret(self): return "" if a.blank else "x"
+
+        def setup_from_page(self, req):
+            ok, _, msg = join(req["ssid"], req["password"])
+            S.set("online" if ok else "failed", msg)
+    S.networks = scan()
+    serve(FakeBox(), a.port)
+    print(f"setup page: http://localhost:{a.port}   (Ctrl+C to stop)", flush=True)
+    while True:
+        time.sleep(60)

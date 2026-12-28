@@ -35,7 +35,7 @@ function ManageDialog({ box, onClose, onGone }: { box: Device; onClose: () => vo
       </dl>
       {!confirm ? (
         <div className="row">
-          <Link className="btn block" href="/setup">Connect a Different Device</Link>
+          <Link className="btn block" href="/setup">Change Wi-Fi or Add a Box</Link>
           <button className="btn danger block" onClick={() => setConfirm(true)}>Unpair Device</button>
         </div>
       ) : (
