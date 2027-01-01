@@ -15,6 +15,9 @@ export const PERIOD: Record<string, string> = {
   extra_time_second_half: "Extra time 2",
 };
 
+/** Stoppages nobody could name are in the list for settling bets, not for reading. */
+export const shown = (events: MatchEvent[] | undefined) => (events ?? []).filter((e) => e.event !== "set_piece_unknown");
+
 export function eventLabel(e: MatchEvent): string {
   switch (e.event) {
     case "goal":
@@ -24,6 +27,8 @@ export function eventLabel(e: MatchEvent): string {
     case "period_start": return `▶ ${PERIOD[e.name ?? ""] ?? e.name}`;
     case "full_time": return `⏹ Full time · ${e.score ?? ""}`;
     case "corner": return `⚑ Corner${e.team ? ` ${teamName(e.team)}` : ""}`;
+    case "throw_in": return `↩ Throw-in${e.team ? ` ${teamName(e.team)}` : ""}`;
+    case "free_kick": return `◎ Free kick${e.team ? ` ${teamName(e.team)}` : ""}`;
     case "offside": return `🚩 Offside${e.team ? ` ${teamName(e.team)}` : ""}`;
     case "dangerous_attack": return `↗ ${teamName(e.team)} attack in the final third`;
     case "score_correction": return `Score corrected ${e.from} → ${e.to}`;

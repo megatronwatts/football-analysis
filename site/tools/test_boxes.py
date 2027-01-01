@@ -70,6 +70,46 @@ check("an unused box can be deleted", c.delete(f"/api/admin/boxes/{gen[1]['id']}
 for i in range(9):
     r = post("/api/devices/claim", V, device_id=gen[2]["id"], secret=f"wrong-guess-{i}")
 check("guessing is throttled", r.status_code == 429)
+
+# ---- restart and update from the website ------------------------------------------------------------------------
+import time  # noqa: E402
+
+D, W = gen[2]["id"], gen[2]["secret"]
+index.limiter.fails.clear()
+post("/api/devices/claim", U, device_id=D, secret=W)
+beat = lambda **b: c.post("/api/device/heartbeat", headers={"X-Device-Id": D, "X-Device-Secret": W}, json=b).json()  # noqa: E731
+mine = lambda: next(d for d in c.get("/api/me", headers=U).json()["devices"] if d["id"] == D)  # noqa: E731
+beat(signal=True)
+check("a box with the old software reports in as before", mine()["online"] and mine()["signal"] and mine()["version"] is None and not mine()["can_restart"])
+check("and cannot be restarted from the website", post(f"/api/devices/{D}/restart", U).status_code == 409 and "command" not in beat(signal=True))
+beat(signal=True, version="1.1.0", can=["restart", "update", "rm"])
+check("a newer one says what it can do", mine()["version"] == "1.1.0" and mine()["can_restart"] and mine()["can_update"] and "rm" not in db.device(D)["can"])
+check("only the owner can restart it", post(f"/api/devices/{D}/restart", V).status_code == 404)
+check("restart asked", post(f"/api/devices/{D}/restart", U).status_code == 200 and mine()["command"] == "restart")
+check("a set-up check does not use the command up", "command" not in beat(signal=False))
+check("the streamer gets it, once", beat(signal=True, version="1.1.0", can=["restart"]).get("command") == "restart"
+      and "command" not in beat(signal=True, version="1.1.0", can=["restart", "update"]) and mine()["command"] is None)
+post(f"/api/devices/{D}/restart", U)
+db.run("UPDATE devices SET command_at = ? WHERE id = ?", (int(time.time()) - 700, D))
+check("an old command is dropped", mine()["command"] is None and "command" not in beat(signal=True, version="1.1.0", can=["restart", "update"]))
+rel = lambda: c.get("/api/device/release", headers={"X-Device-Id": D, "X-Device-Secret": W})  # noqa: E731
+index.RELEASE = {}
+check("no release: nothing to update to", not mine()["update_available"] and post(f"/api/devices/{D}/update", U).status_code == 409 and rel().status_code == 404)
+index.RELEASE = {"version": "1.1.0", "payload": "x", "sig": "y"}
+check("the same version is no update", not mine()["update_available"])
+index.RELEASE = {"version": "1.10.0", "payload": "x", "sig": "y"}
+check("1.10.0 is newer than 1.1.0", mine()["update_available"] and mine()["latest"] == "1.10.0")
+db.set_live(D, int(time.time()) + 600)
+check("not while live", post(f"/api/devices/{D}/update", U).status_code == 409)
+db.set_live(D, 0)
+check("update asked, delivered, downloaded", post(f"/api/devices/{D}/update", U).status_code == 200
+      and beat(signal=True, version="1.1.0", can=["restart", "update"]).get("command") == "update" and rel().json()["version"] == "1.10.0")
+check("the release needs the box's secret", c.get("/api/device/release", headers={"X-Device-Id": D, "X-Device-Secret": "nope-nope"}).status_code == 401)
+beat(version="1.1.0", note="The update is not signed by FastBet")
+check("what went wrong reaches the owner, the picture status stays", "not signed" in mine()["note"] and mine()["signal"])
+db.run("UPDATE devices SET last_seen = 1 WHERE id = ?", (D,))
+check("an offline box cannot be restarted", post(f"/api/devices/{D}/restart", U).status_code == 409)
+
 log = str(db.run("SELECT * FROM audit_log"))
 check("audited, without secrets", "boxes_added" in log and "box_secret_reset" in log and g["secret"] not in log and new not in log and radmin.verify_audit()["ok"])
 print("\nall passed" if not bad else f"\n{bad} FAILED")

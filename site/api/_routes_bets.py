@@ -33,6 +33,9 @@ MIN_STAKE, MAX_STAKE = 10, 50_000
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
 CATEGORY = {"bets": ["bet_won", "bet_lost", "bet_void", "rank_up"], "games": ["game_live", "reminder"], "wallet": ["wallet"]}
 KIND_CATEGORY = {k: c for c, ks in CATEGORY.items() for k in ks}
+# Corners were all found with the right side on the reference match. Throw-ins and free kicks are newer and one quick throw-in
+# was missed, so they take play coins until CASH_MARKETS says otherwise (comma list of market names).
+CASH_MARKETS = [m.strip() for m in os.environ.get("CASH_MARKETS", "result,next_goal,next_corner").split(",") if m.strip()]
 VOID_AFTER_SECONDS = 300          # an open bet on a game that is no longer live is refunded after this
 
 DEFAULT_PREFS = {
@@ -164,7 +167,7 @@ def all_time_ranks():
     return {r["user_id"]: i + 1 for i, r in enumerate(db.leaderboard_rows())}
 
 
-def settle_device(did, score, events, final):
+def settle_device(did, score, events, final, sp=None):
     """Decide this game's open bets from the score and events. Safe to call again: a bet closes only once."""
     bets = db.open_bets_for_device(did)
     if not bets:
@@ -175,12 +178,15 @@ def settle_device(did, score, events, final):
              for e in (events or []) if e.get("event") == "goal"]
     sc = f"{int(score[0])}-{int(score[1])}" if score else "0-0"
     for b in bets:
-        res = odds.settle(b, score, events, final)
+        res = odds.settle(b, score, events, final, sp)
         if not res:
             continue
         status, note = res
+        if status == "void":
+            void_bet(b, note)
+            continue
         pay = odds.payout(b["stake"], b["odds"]) if status == "won" else 0
-        detail = {"score": sc, "final": final, "goals": goals}
+        detail = {"score": sc, "final": final, "goals": goals if b["market"] not in odds.PIECES else []}
         if b.get("currency") == "NGN":                    # real money: bet row and ledger move in one transaction
             closed = cash.settle_bet(b, status, pay, note, detail)
         else:
@@ -206,20 +212,22 @@ def settle_device(did, score, events, final):
     return sum(len(v) for v in done.values())
 
 
+def void_bet(b, why):
+    """Refund one open bet. -> True if this call closed it."""
+    if b.get("currency") == "NGN":
+        closed = cash.settle_bet(b, "void", b["stake"], why)
+    else:
+        closed = db.settle_bet(b["id"], "void", b["stake"], why)
+        if closed:
+            db.wallet_add(b["user_id"], "bet_refund", b["stake"], ref=b["id"], note=f"Bet refunded: {market_title(b)}")
+    if closed:
+        notify(b["user_id"], "bet_void", "Bet Refunded", f"{market_title(b)}: {pick_label(b)} · {why}", None if b.get("currency") == "NGN" else b["stake"], b["id"], "bet_settled")
+    return closed
+
+
 def void_open_bets(did, why="The game ended before this bet could be decided."):
     """Refund every open bet on this game (stream ended without a result, or the game vanished)."""
-    n = 0
-    for b in db.open_bets_for_device(did):
-        if b.get("currency") == "NGN":
-            closed = cash.settle_bet(b, "void", b["stake"], why)
-        else:
-            closed = db.settle_bet(b["id"], "void", b["stake"], why)
-            if closed:
-                db.wallet_add(b["user_id"], "bet_refund", b["stake"], ref=b["id"], note=f"Bet refunded: {market_title(b)}")
-        if closed:
-            notify(b["user_id"], "bet_void", "Bet Refunded", f"{market_title(b)}: {pick_label(b)} · {why}", None if b.get("currency") == "NGN" else b["stake"], b["id"], "bet_settled")
-            n += 1
-    return n
+    return sum(1 for b in db.open_bets_for_device(did) if void_bet(b, why))
 
 
 def notify_went_live(dev):
@@ -257,7 +265,7 @@ def refresh_device(dev):
         return
     state = fetch_state(dev) if is_live(dev) else None
     if state and state.get("score") is not None:
-        settle_device(dev["id"], state["score"], state.get("events") or [], final=state.get("phase") == "full_time")
+        settle_device(dev["id"], state["score"], state.get("events") or [], final=state.get("phase") == "full_time", sp=state.get("set_pieces"))
     elif not is_live(dev) and time.time() - min(b["placed_at"] for b in open_bets) > VOID_AFTER_SECONDS:
         void_open_bets(dev["id"])
 
@@ -336,7 +344,7 @@ def setup(app, d):
         return wallet_info(user)
 
     LABEL = {"welcome": "Welcome play coins", "daily": "Daily play coins", "bet_stake": "Bet placed",
-             "bet_win": "Bet won", "bet_refund": "Bet refunded"}
+             "bet_win": "Bet won", "bet_refund": "Bet refunded", "referral": "Referral reward"}
 
     @app.get("/api/wallet/transactions")
     def transactions(q: str = "", since: int = 0, until: int = 0, limit: int = 200, user=me):
@@ -356,6 +364,10 @@ def setup(app, d):
                 "bets": tot["bets"], "bettors": tot["bettors"], "wagered": tot["wagered"], "viewers": rs.watching(dev["id"]),
                 "invite_only": rs.owner_prefs(dev)["visibility"] == "invite", "since": dev.get("live_since", 0),
                 "home": ((state or {}).get("home_team") or {}).get("name"), "away": ((state or {}).get("away_team") or {}).get("name")}
+
+    def allowed(currency):
+        """Naira only on markets whose results are dependable (CASH_MARKETS); play coins on all of them."""
+        return CASH_MARKETS if currency == "NGN" else None
 
     def money(currency):
         return "NGN" if currency.upper() == "NGN" else "PLAY"
@@ -388,7 +400,7 @@ def setup(app, d):
             rs.saw(dev, user["id"])
         out = game_card(dev, state, money(currency))
         out.update(live=live, status="ready" if state else ("starting" if live else "offline"), own=dev["owner_id"] == user["id"],
-                   markets=odds.markets(state), balance=db.wallet_balance(user["id"]),
+                   markets=odds.markets(state, allowed(money(currency))), balance=db.wallet_balance(user["id"]),
                    my_open=[bet_view(b, dev, state) for b in db.bets_of(user["id"], "open") if b["device_id"] == dev["id"]],
                    min_stake=MIN_STAKE, max_stake=MAX_STAKE)
         if state:
@@ -399,10 +411,10 @@ def setup(app, d):
         return out
 
     @app.get("/api/games/{device_id}/markets")
-    def game_markets(device_id: str, user=me):
+    def game_markets(device_id: str, currency: str = "PLAY", user=me):
         dev = live_device(device_id, user)
         state = fetch_state(dev) if is_live(dev) else None
-        return {"markets": odds.markets(state), "score": ((state or {}).get("score") or [0, 0]),
+        return {"markets": odds.markets(state, allowed(money(currency))), "score": ((state or {}).get("score") or [0, 0]),
                 "minute": (state or {}).get("minute"), "betting_open": odds.market_state(state)[0]}
 
     @app.get("/api/games/{device_id}/activity")
@@ -434,7 +446,7 @@ def setup(app, d):
         if dev["owner_id"] == user["id"]:
             raise HTTPException(403, {"code": "own_game", "message": "You can't bet on your own stream."})
         state = fetch_state(dev, max_age=0) if is_live(dev) else None      # always the live picture: never price from a cached one
-        current = odds.odds_for(state, market, pick)
+        current = odds.odds_for(state, market, pick, allowed("NGN" if is_cash else "PLAY"))
         if current is None:
             raise HTTPException(409, {"code": "market_closed", "message": "Betting on this market has closed. New markets open as the game continues."})
         try:
@@ -449,10 +461,11 @@ def setup(app, d):
             try:
                 bid, replayed = cash.place_bet(user, dev, market, pick, current, stake, game_of(dev), int(sc[0]) + int(sc[1]),
                                                f"{int(sc[0])}-{int(sc[1])}", state.get("minute") or state.get("clock"),
-                                               request.headers.get("idempotency-key", ""))
+                                               request.headers.get("idempotency-key", ""), odds.mark(state, market))
             except cash.CashError as e:
                 raise HTTPException(e.status, {"code": e.code, "message": e.message, **e.extra})
             ensure_username(user)
+            people.reward(user)
             import _ledger
             return {"bet": bet_view(db.bet(bid), dev, state), "balance_kobo": _ledger.balance(user["id"]), "replayed": replayed}
         ensure_wallet(user["id"])
@@ -462,8 +475,9 @@ def setup(app, d):
                                       "balance": db.wallet_balance(user["id"]), "stake": stake})
         ensure_username(user)
         bid = db.create_bet(user["id"], dev["id"], game_of(dev), market, pick, current, stake, int(sc[0]) + int(sc[1]),
-                            f"{int(sc[0])}-{int(sc[1])}", state.get("minute") or state.get("clock"))
+                            f"{int(sc[0])}-{int(sc[1])}", state.get("minute") or state.get("clock"), odds.mark(state, market))
         db.run("UPDATE wallet_entries SET ref = ? WHERE id = ?", (bid, entry))
+        people.reward(user)
         return {"bet": bet_view(db.bet(bid), dev, state), "balance": db.wallet_balance(user["id"])}
 
     # ---------------- my bets ----------------
@@ -708,4 +722,5 @@ def setup(app, d):
         return {"ok": True}
 
 
-import _routes_stream as rs  # noqa: E402  (at the end: it imports this module)
+import _routes_people as people  # noqa: E402  (at the end: they import this module)
+import _routes_stream as rs  # noqa: E402

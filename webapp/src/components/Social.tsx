@@ -76,7 +76,7 @@ export function Chat({ id, activity, cur, live, moderate, me, onChange }: {
         {items.length === 0 && <li className="muted">No bets or comments on this game yet.</li>}
         {items.map((m) => (
           <li key={m.key}>
-            <Avatar name={m.who} size={24} />
+            <Avatar name={m.who} user={m.who} size={24} />
             <span><b>@{m.who}</b> <small className="muted">{ago(m.at)}</small><span className="block-line">{m.body}</span></span>
             {m.id && (moderate || m.who === me) && <button type="button" className="link muted" onClick={() => drop(m.id)} aria-label={`Remove comment by ${m.who}`}><Icon name="close" size={14} /></button>}
           </li>

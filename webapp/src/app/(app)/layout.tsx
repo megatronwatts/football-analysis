@@ -88,7 +88,7 @@ function Shell({ email, children }: { email: string; children: React.ReactNode }
             <Link className="btn primary small block" href={naira ? "/wallet/deposit" : "/wallet"}>{naira ? "Add Funds" : wallet?.can_claim ? "Get play coins" : "Open wallet"}</Link>
           </div>
           <div className="account">
-            <Avatar name={handle || email} size={36} />
+            <Avatar name={handle || email} user={handle} size={36} />
             <span title={email}><b>{handle ? `@${handle}` : "…"}</b><small className="muted block-line">{email}</small></span>
             <ThemeToggle />
           </div>

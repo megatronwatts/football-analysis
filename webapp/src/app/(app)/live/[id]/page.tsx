@@ -11,7 +11,7 @@ import { ReactionLayer, Chat } from "@/components/Social";
 import { ShareLink } from "@/components/ShareLink";
 import { Totals } from "@/components/Totals";
 import { api } from "@/lib/api";
-import { duration, eventLabel, num, PERIOD, teamName, when } from "@/lib/format";
+import { duration, eventLabel, num, PERIOD, shown, teamName, when } from "@/lib/format";
 import { money } from "@/lib/money";
 import { useLive } from "@/lib/useLive";
 import { useMoney } from "@/lib/money";
@@ -228,9 +228,9 @@ export default function Live() {
         <section className="card">
           <h2>Events</h2>
           <ul className="feed">
-            {state?.events.length
-              ? state.events.slice(-150).reverse().map((e, i) => (
-                <li key={state.events.length - i} className={e.event === "goal" || e.event === "full_time" ? "big" : ""}>
+            {shown(state?.events).length
+              ? shown(state?.events).slice(-150).reverse().map((e, i) => (
+                <li key={shown(state?.events).length - i} className={e.event === "goal" || e.event === "full_time" ? "big" : ""}>
                   <span>{e.minute || e.timestamp || ""}</span>{eventLabel(e)}
                 </li>
               ))

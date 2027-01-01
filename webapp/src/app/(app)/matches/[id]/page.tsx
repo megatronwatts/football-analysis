@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Totals } from "@/components/Totals";
 import { api } from "@/lib/api";
-import { eventLabel, teamName, when } from "@/lib/format";
+import { eventLabel, shown, teamName, when } from "@/lib/format";
 import type { MatchDetail } from "@/lib/types";
 
 export default function Result() {
@@ -42,11 +42,11 @@ export default function Result() {
         </p>
       </section>
       <section className="card"><h2>Match totals</h2><Totals totals={match.stats} /></section>
-      {(match.events?.length ?? 0) > 0 && (
+      {shown(match.events).length > 0 && (
         <section className="card">
           <h2>Events</h2>
           <ul className="feed">
-            {match.events!.map((e, i) => <li key={i}><span>{e.minute || e.timestamp || ""}</span>{eventLabel(e)}</li>)}
+            {shown(match.events).map((e, i) => <li key={i}><span>{e.minute || e.timestamp || ""}</span>{eventLabel(e)}</li>)}
           </ul>
         </section>
       )}

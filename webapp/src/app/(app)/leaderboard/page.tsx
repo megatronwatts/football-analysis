@@ -28,7 +28,7 @@ function Podium({ top, cur }: { top: BoardRow[]; cur: string }) {
             {r ? (
               <>
                 {place === 1 && <span className="crown" aria-hidden="true">👑</span>}
-                <Avatar name={r.username} size={place === 1 ? 64 : 56} />
+                <Avatar name={r.username} user={r.username} size={place === 1 ? 64 : 56} />
                 <b>@{r.username}</b>
                 <small className="muted">{moneyShort(r.won, cur)} won</small>
               </>
@@ -54,7 +54,7 @@ function BettorModal({ username, cur, onClose }: { username: string; cur: string
       {b && (
         <>
           <div className="bettor-hero">
-            <Avatar name={b.username} size={72} />
+            <Avatar name={b.username} user={b.username} size={72} />
             <h3>@{b.username} <span className={`tier ${b.tier.toLowerCase()}`}><i aria-hidden="true">●</i> {b.tier}</span></h3>
             {b.rank && <span className="rank-chip">🏆 #{b.rank} All time</span>}
             {b.bio && <p className="muted small-text">{b.bio}</p>}
@@ -139,7 +139,7 @@ export default function Leaderboard() {
                 {data.rows.map((r) => (
                   <tr key={r.rank} className={r.username === data.me_username ? "me" : ""}>
                     <td>{r.rank}</td>
-                    <td><button className="link-row" onClick={() => setOpen(r.username)}><Avatar name={r.username} size={24} /> @{r.username}</button></td>
+                    <td><button className="link-row" onClick={() => setOpen(r.username)}><Avatar name={r.username} user={r.username} size={24} /> @{r.username}</button></td>
                     <td>{moneyShort(r.wagered, cur)}</td>
                     <td className="won-text">{moneyShort(r.won, cur)}</td>
                     <td><TierPill tier={r.tier} /></td>
@@ -163,7 +163,7 @@ export default function Leaderboard() {
       {data && (data.me ? (
         <div className="you-row" aria-label="Your position">
           <span>{data.me.rank}</span>
-          <span className="row"><Avatar name={data.me.username} size={24} /> @{data.me.username} (You)</span>
+          <span className="row"><Avatar name={data.me.username} user={data.me.username} size={24} /> @{data.me.username} (You)</span>
           <span>{money(data.me.wagered, cur)}</span>
           <span className="won-text">{money(data.me.won, cur)}</span>
           <TierPill tier={data.me.tier} />

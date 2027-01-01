@@ -16,8 +16,9 @@ import type { Activity, Bet, GameDetail, LiveState, Market, Markets, Me, Totals 
 import { useWallet, walletChanged } from "@/lib/useWallet";
 
 const CHIPS = [100, 200, 500, 1000, 5000, 10000, 20000, 50000];
-const COLS = ["Home", "Draw / No goal", "Away"];
-const ORDER: Record<Market, string[]> = { result: ["home", "draw", "away"], next_goal: ["home", "none", "away"] };
+const COLS = ["Home", "Draw / None", "Away"];
+const ORDER: Record<Market, string[]> = { result: ["home", "draw", "away"], next_goal: ["home", "none", "away"],
+  next_corner: ["home", "none", "away"], next_throw_in: ["home", "none", "away"], next_free_kick: ["home", "none", "away"] };
 
 type Slip = { market: Market; pick: string; odds: number };
 type Phase = "edit" | "review" | "placing" | "changed" | "short" | "closed";
@@ -78,10 +79,10 @@ export default function GamePage() {
   useEffect(() => {
     if (!game?.live) return;
     const t = setInterval(() => {
-      api<{ markets: Markets }>(`/api/games/${encodeURIComponent(id)}/markets`).then((m) => setMarkets(m.markets)).catch(() => {});
+      api<{ markets: Markets }>(`/api/games/${encodeURIComponent(id)}/markets?currency=${cur}`).then((m) => setMarkets(m.markets)).catch(() => {});
     }, 3000);
     return () => clearInterval(t);
-  }, [id, game?.live]);
+  }, [id, game?.live, cur]);
 
   useEffect(() => {
     const load = () => api<Activity>(`/api/games/${encodeURIComponent(id)}/activity?currency=${cur}`).then(setActivity).catch(() => {});
@@ -226,7 +227,7 @@ export default function GamePage() {
         <section className="card">
           <div className="row between"><h2>Players</h2><span className="muted">{home} vs {away}</span></div>
           <div className="scoreboard">
-            <span className="side home-side row"><Avatar name={game.streamer} size={40} /></span>
+            <span className="side home-side row"><Avatar name={game.streamer} user={game.streamer} size={40} /></span>
             <b>{sc[0]}</b>
             <span className="clock"><i>—</i>{state?.minute || state?.clock || game.minute || "–"}</span>
             <b>{sc[1]}</b>
@@ -252,8 +253,8 @@ export default function GamePage() {
           {!game.live && <p className="notice">This game is not live, so betting is closed. <Link className="link" href="/games">Browse live games</Link></p>}
           {game.own && game.live && <p className="notice">This is your own stream. You can watch it, but you can&apos;t bet on it.</p>}
           <div className="market-head" aria-hidden="true">{COLS.map((c) => <span key={c}>{c}</span>)}</div>
-          {markets && (Object.keys(markets) as Market[]).map((key) => {
-            const m = markets[key];
+          {markets && (Object.keys(markets) as Market[]).filter((key) => ORDER[key]).map((key) => {
+            const m = markets[key]!;
             const byPick = Object.fromEntries(m.options.map((o) => [o.pick, o]));
             const here = slip?.market === key;
             return (

@@ -2,11 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Avatar } from "@/components/bits";
 import { CodeBoxes } from "@/components/CodeStep";
 import { Seal } from "@/components/Icon";
+import { InviteFriends } from "@/components/InviteFriends";
 import { Modal } from "@/components/Modal";
 import { PasswordDialog } from "@/components/PasswordDialog";
+import { PhotoPicker } from "@/components/PhotoPicker";
 import { api, ApiError, clearSession, getEmail, saveEmail } from "@/lib/api";
 import type { Me } from "@/lib/types";
 
@@ -129,6 +130,7 @@ export default function Account() {
     e.preventDefault(); setMsg("");
     try {
       await api("/api/me", { method: "PUT", body: { name: name.trim(), username: username.trim(), bio: bio.trim() } });
+      setMe((m) => m && { ...m, username: username.trim().replace(/^@/, "") });
       setMsg("Saved");
     } catch (err) { setMsg((err as Error).message); }
   };
@@ -138,7 +140,8 @@ export default function Account() {
     <>
       <h1>Account Settings</h1>
       <section className="card">
-        <div className="row"><Avatar name={username || email} size={72} /><div><b>@{username || "…"}</b><small className="muted block-line">{email}</small></div></div>
+        <div><b>@{me?.username || "…"}</b><small className="muted block-line">{email}</small></div>
+        <PhotoPicker username={me?.username ?? ""} name={me?.username || email} />
         <form onSubmit={save}>
           <label htmlFor="display-name">Display Name</label>
           <input id="display-name" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />
@@ -158,6 +161,8 @@ export default function Account() {
         <div className="detail-row"><span><b>Password</b><small className="muted block-line">Choose a new one any time</small></span>
           <button className="btn small" onClick={() => setDialog("password")}>Change</button></div>
       </section>
+
+      <InviteFriends />
 
       <section className="card">
         <h2>Danger Zone</h2>

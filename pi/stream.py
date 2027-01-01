@@ -112,12 +112,16 @@ def heartbeat_loop(cfg, latest):
     headers = {"Content-Type": "application/json", "X-Device-Id": cfg["device_id"],
                "X-Device-Secret": cfg.get("device_secret") or cfg.get("device_password", "")}
     every, last_note = cfg.get("heartbeat_s", 20), None
+    about = {k: cfg[k] for k in ("version", "can") if k in cfg}      # set by fastbox.py, which carries out what the website asks
     while True:
         try:
-            req = urllib.request.Request(url, data=json.dumps({"signal": bool(latest.signal)}).encode(),
+            req = urllib.request.Request(url, data=json.dumps({"signal": bool(latest.signal), **about}).encode(),
                                          headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=20) as r:
-                note = "ok" if json.load(r).get("ok") else "unexpected answer"
+                answer = json.load(r)
+                note = "ok" if answer.get("ok") else "unexpected answer"
+                if about and answer.get("command") in ("restart", "update"):
+                    print("command:", answer["command"], flush=True)
         except urllib.error.HTTPError as e:
             note = f"website said {e.code}"
         except (urllib.error.URLError, TimeoutError, OSError) as e:

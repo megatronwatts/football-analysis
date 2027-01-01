@@ -32,6 +32,11 @@ Render (sign in with GitHub) · Vercel · RunPod (add some credit, create an API
 5. **The Pi, once**: Raspberry Pi OS Bookworm or newer, copy the `pi/` folder to it, `bash setup.sh` (`FASTBOX_COUNTRY=GB` in front
    for another Wi-Fi country, default NG). It installs one service, `fastbox`, that runs Bluetooth set-up, Wi-Fi, the fallback
    hotspot and the streamer from power-on. Settings for every box: `/etc/fastbox/config.json`.
+   **Restart and updates from the website**: once, on your own computer, run `python site/tools/make_release.py keygen`. It makes the
+   key that box updates are signed with (kept in `~/.fastbox`, outside the project: back it up) and `pi/release_signers`, which
+   `setup.sh` puts on the box. So run keygen first, then copy `pi/` and run `setup.sh`. To send out new box software later: change
+   `pi/`, raise `pi/VERSION`, run `python site/tools/make_release.py build`, commit `site/api/_release.json`, deploy the API. Owners
+   then see "Install Update" under Settings, Streamer Settings, Manage Device. A version that does not start is undone by the box.
 6. **More boxes**: on the finished Pi run `sudo bash prepare-image.sh`. It wipes everything personal, switches SSH off and powers
    off. Copy that card for each new Pi. Every copy is blank; stick any printed label on it. Nothing is typed on the Pi.
 7. **What the customer does**: scan the label (or type its codes at `/setup`), sign up, *Claim box*, *Connect by Bluetooth*, choose the

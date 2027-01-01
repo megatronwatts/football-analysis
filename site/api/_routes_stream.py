@@ -12,6 +12,7 @@ from fastapi import Depends, HTTPException, Request
 
 import _mail as mail
 import _routes_bets as rb
+import _routes_people as people
 import _security as sec
 import _store as db
 
@@ -274,19 +275,23 @@ def setup(app, d):
     # ---------------- support ----------------
     @app.post("/api/support")
     async def support(request: Request, user=me):
-        body = await request.json()
+        body = await people.json_body(request, people.FILES_BYTES * 3 // 2)
         topic, text = str(body.get("topic", "")), str(body.get("message", "")).strip()[:4000]
         if topic not in TOPICS or len(text) < 5:
             raise HTTPException(400, "choose a topic and tell us what is going on")
         if _misc.blocked("support:" + user["id"]):
             raise HTTPException(429, "you have sent several messages already; we will get back to you")
+        files = people.read_files(user["id"], body.get("files"))
         _misc.failed("support:" + user["id"])
+        mid = db.ordered_id()
         db.run("INSERT INTO user_messages (id, user_id, topic, body, created) VALUES (?, ?, ?, ?, ?)",
-               (db.ordered_id(), user["id"], topic, text, db.now()))
+               (mid, user["id"], topic, text, db.now()))
+        people.keep_files(user["id"], mid, files)
         to = os.environ.get("SUPPORT_EMAIL", "")
         if to:
             try:
-                mail.send(to, f"FastBet support: {topic}", f"From {user['email']}\n\n{text}")
+                mail.send(to, f"FastBet support: {topic}", f"From {user['email']}\n\n{text}"
+                          + (f"\n\n{len(files)} file(s) attached: open them in the admin panel, Messages." if files else ""))
             except Exception as e:
                 print("support email not sent:", type(e).__name__, flush=True)      # it is stored either way
         return {"ok": True}

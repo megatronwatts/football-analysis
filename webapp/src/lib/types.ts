@@ -1,7 +1,8 @@
 export type Team = "home" | "away";
 
 /** online: the box reported in within the last minute; signal: it sees a picture; live: Go Live is on. */
-export interface Device { id: string; name: string; pod_id: string | null; created: number; online: boolean; signal: boolean; live: boolean }
+export interface Device { id: string; name: string; pod_id: string | null; created: number; online: boolean; signal: boolean; live: boolean;
+  version?: string | null; latest?: string | null; can_restart?: boolean; can_update?: boolean; update_available?: boolean; command?: "restart" | "update" | null; note?: string }
 export interface Me { email: string; name: string; username: string; bio: string; email_verified?: boolean; mail_ready?: boolean; devices: Device[] }
 
 export type BoxStatus = "none" | "stopped" | "starting" | "ready";
@@ -98,7 +99,7 @@ export interface MatchDetail {
 }
 
 // ---- play-coin betting (no real money anywhere) ----
-export type Market = "result" | "next_goal";
+export type Market = "result" | "next_goal" | "next_corner" | "next_throw_in" | "next_free_kick";
 export type BetStatus = "open" | "won" | "lost" | "void";
 
 export interface Wallet { balance: number; claim_amount: number; can_claim: boolean; next_claim_at: number | null; currency: string }
@@ -111,7 +112,8 @@ export interface GameCard {
 }
 export interface MarketOption { pick: string; label: string; odds: number }
 export interface MarketOffer { title: string; open: boolean; reason: string; options: MarketOption[] }
-export type Markets = Record<Market, MarketOffer>;
+/** The set-piece markets are only there when the game can be followed closely enough. */
+export type Markets = Partial<Record<Market, MarketOffer>>;
 
 export interface Bet {
   id: string; device_id: string; game: string; market: Market; market_title: string; pick: string; pick_label: string;

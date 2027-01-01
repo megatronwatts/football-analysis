@@ -8,7 +8,7 @@ import { can, useMe } from "@/components/admin/Shell";
 type Totals = { wagered: number; won: number; lost: number; bets: number };
 type Row = { id: string; name: string; username: string; email: string; role: string; status: string; joined: number; totals: { PLAY: Totals; NGN: Totals } };
 type Detail = {
-  id: string; email: string; name: string; username: string | null; created: number; status: string; deactivated: boolean; dob: string | null;
+  id: string; email: string; name: string; username: string | null; created: number; status: string; has_photo?: boolean; deactivated: boolean; dob: string | null;
   totals: { PLAY: Totals; NGN: Totals }; balance_kobo: number; play_balance: number;
   kyc: { status: string; full_name: string; id_type: string; id_last4: string; note: string };
   limits: { daily_deposit_kobo: number; weekly_deposit_kobo: number; daily_stake_kobo: number | null }; excluded_until: number | null;
@@ -79,7 +79,7 @@ function UserModal({ id, onClose, changed }: { id: string; onClose: () => void; 
           <h3>Latest bets</h3>
           {data.bets.length === 0 ? <Empty>No bets yet.</Empty> : (
             <table className="ad-table small"><tbody>{data.bets.slice(0, 5).map((b) => (
-              <tr key={b.id}><td>{b.market.replace("_", " ")} · {b.pick}</td><td>{amountOf(b.stake, b.currency)}</td><td>{b.odds.toFixed(2)}</td><td><Pill>{b.status}</Pill></td><td>{dateOf(b.placed_at)}</td></tr>
+              <tr key={b.id}><td>{b.market.replace(/_/g, " ")} · {b.pick}</td><td>{amountOf(b.stake, b.currency)}</td><td>{b.odds.toFixed(2)}</td><td><Pill>{b.status}</Pill></td><td>{dateOf(b.placed_at)}</td></tr>
             ))}</tbody></table>
           )}
           {data.flags.length > 0 && <><h3>Flags</h3><ul className="ad-list">{data.flags.map((f) => <li key={f.id}>{f.reason} <Pill>{f.status}</Pill></li>)}</ul></>}
@@ -91,6 +91,7 @@ function UserModal({ id, onClose, changed }: { id: string; onClose: () => void; 
             </div>
           ) : (
             <footer>
+              {data.has_photo && <button type="button" className="ad-btn outline" disabled={busy} onClick={() => act(() => aapi(`/api/admin/users/${id}/avatar`, { method: "DELETE" }), "Photo removed")}>Remove photo</button>}
               {data.status === "suspended"
                 ? <button type="button" className="ad-btn outline" disabled={busy} onClick={() => act(() => aapi(`/api/admin/users/${id}/status`, { method: "POST", body: { status: "active" } }), "Account restored")}>Restore account</button>
                 : <button type="button" className="ad-btn red" onClick={() => setSuspending(true)}>Suspend account</button>}

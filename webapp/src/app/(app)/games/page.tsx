@@ -23,7 +23,7 @@ function LiveCard({ game, cur, top, wide }: { game: GameCard; cur: string; top: 
       <div className="game-info">
         <h3>{game.game} — {game.home || "Home"} vs {game.away || "Away"}{game.invite_only && <span className="pill small">Invited only</span>}</h3>
         <div className="duel">
-          <span><Avatar name={game.streamer} size={32} /><small>@{game.streamer}</small></span>
+          <span><Avatar name={game.streamer} user={game.streamer} size={32} /><small>@{game.streamer}</small></span>
           <b>{game.score[0]}</b><i>—<small>{game.minute ?? ""}</small></i><b>{game.score[1]}</b>
           <span><Avatar name={game.away || "Away"} size={32} /><small>{game.away || "Away"}</small></span>
         </div>
@@ -45,7 +45,7 @@ function SoonCard({ s, onChange }: { s: Schedule; onChange: (s: Schedule) => voi
     <article className="card game-card">
       <div className="thumb starting"><span className="tag soon">STARTING SOON</span></div>
       <h3>{s.game}</h3>
-      <div className="row"><Avatar name={s.streamer} size={32} /><span>@{s.streamer}</span></div>
+      <div className="row"><Avatar name={s.streamer} user={s.streamer} size={32} /><span>@{s.streamer}</span></div>
       <dl className="mini-stats two"><div><dd>{count(s.interested)}</dd><dt>Interested</dt></div><div><dd>{planned(s.starts_at)}</dd><dt>Starts</dt></div></dl>
       {s.own ? <Link className="btn block" href="/dashboard">Your stream</Link>
         : <button className={`btn block ${s.reminded ? "" : "gold"}`} disabled={busy} aria-pressed={s.reminded} onClick={flip}>{s.reminded ? "Reminder Set" : "Remind Me"}</button>}

@@ -28,6 +28,14 @@ from gpu.set_pieces import OpenAIVision, SetPieces  # noqa: E402
 ok = []
 
 
+def named(events):
+    return [e for e in events if e["event"] != "set_piece_unknown"]
+
+
+def unknown(events):
+    return [e for e in events if e["event"] == "set_piece_unknown"]
+
+
 def check(name, cond):
     ok.append(bool(cond))
     print(("PASS " if cond else "FAIL ") + name, flush=True)
@@ -64,7 +72,7 @@ ENV = {"OPENAI_API_KEY": "sk-secret", "OPENAI_BASE_URL": BASE}
 frame = np.full((720, 1280, 3), 90, np.uint8)
 
 
-def match(env, stop_s=12, ball_out=(0.99, 0.6), arc=None, goal=False, period=False):
+def match(env, stop_s=12, ball_out=(0.99, 0.6), arc=None, goal=False, period=False, restart=None, throw=None, gap=False):
     """20 s of open play, a stoppage, then open play again. Returns (events, log, detector)."""
     events, log = [], io.StringIO()
     with contextlib.redirect_stdout(log):
@@ -75,8 +83,14 @@ def match(env, stop_s=12, ball_out=(0.99, 0.6), arc=None, goal=False, period=Fal
             game += 0.5 * (1 if dead else 6)
             if goal and t >= 21:
                 score = [2, 0]
-            if t == 19.5:
+            if gap and t == 30:
+                t = 38.0
+            if t == 19.5 and not throw:
                 sp.ball(t, ball_out)
+            if throw and 19 <= t <= 23:
+                sp.ball(t, (0.5, -0.02), throw)
+            if restart and dead and t >= 20 + stop_s - 1:
+                sp.ball(t, (0.6, 0.5), restart)
             if arc and t == 20 + stop_s - 1:
                 sp.ball(t, arc)
             clock = f"{int(game) // 60:02d}:{int(game) % 60:02d}"
@@ -91,7 +105,8 @@ def match(env, stop_s=12, ball_out=(0.99, 0.6), arc=None, goal=False, period=Fal
 
 # ---- without a key --------------------------------------------------------------------------------------------
 ev, log, sp = match({})
-check("no key: logs why, no event for an unsettled stoppage", "no OpenAI key" in log and not ev and not CALLS)
+check("no key: logs why, no event for an unsettled stoppage", "no OpenAI key" in log and not named(ev) and not CALLS)
+check("no key: says that it may have been a set piece, and offers no set-piece betting", len(unknown(ev)) == 1 and sp.status()["markets"] == [])
 ev, _, _ = match({}, arc=(0.985, 0.02))
 check("no key: a ball in the corner arc is still a corner, for the attacking team",
       len(ev) == 1 and ev[0]["event"] == "corner" and ev[0]["team"] == "home" and ev[0]["source"] == "minimap")
@@ -117,18 +132,43 @@ check("score went up: a goal, not asked", not ev and len(CALLS) == n)
 ev, _, _ = match(ENV, period=True)
 check("half time: not asked", not ev and len(CALLS) == n)
 ev, _, _ = match(ENV, stop_s=2)
-check("a very short stop is not asked", not ev and len(CALLS) == n)
-check("'corner' with the ball in midfield is not believed", not match(ENV, ball_out=(0.5, 0.5))[0])
+check("a very short stop is not asked", not named(ev) and len(CALLS) == n)
+check("'corner' with the ball in midfield is not believed", not named(match(ENV, ball_out=(0.5, 0.5))[0]))
 ANSWER.update(kind="offside", confidence=0.9)
 ev, _, _ = match(ENV, ball_out=(0.3, 0.6))
 check("offside is reported against the attacking team", len(ev) == 1 and ev[0]["event"] == "offside" and ev[0]["team"] == "away")
 ANSWER.update(confidence=0.4)
-check("an unsure answer is dropped", not match(ENV)[0])
-ANSWER.update(kind="free_kick", confidence=0.95)
-check("a free kick makes no event", not match(ENV)[0])
+ev, _, _ = match(ENV)
+check("an unsure answer is dropped, and refunds bets instead", not named(ev) and unknown(ev)[0]["maybe"] == ["corner", "throw_in", "free_kick"])
+NEAR_HOME = {"home": [(0.6, 0.5)], "away": [(0.9, 0.9)]}
+ANSWER.update(kind="free_kick", confidence=0.95, team="first")
+ev, _, _ = match(ENV)
+check("a free kick whose taker the minimap did not see has no team", ev[0]["event"] == "free_kick" and ev[0]["team"] is None)
+ev, _, _ = match(ENV, restart=NEAR_HOME)
+check("a free kick: image model and minimap agree on the team", ev[0]["event"] == "free_kick" and ev[0]["team"] == "home" and "maybe" not in ev[0])
+ANSWER.update(team="second")
+check("a free kick: they disagree, so no team", match(ENV, restart=NEAR_HOME)[0][0]["team"] is None)
+ANSWER.update(kind="substitution", confidence=0.99)
+check("a substitution hides the restart: unknown", not named(match(ENV)[0]) and len(unknown(match(ENV)[0])) == 1)
+ANSWER.update(kind="goal_kick")
+check("a goal kick is nothing anybody bets on", not match(ENV)[0])
+ANSWER.update(kind="corner", confidence=0.7)
+check("a doubtful corner is shown but decides no bet", "corner" in match(ENV)[0][0]["maybe"])
+
+# ---- throw-ins from the minimap ---------------------------------------------------------------------------------
+n = len(CALLS)
+ev, _, sp = match(ENV, throw={"home": [(0.5, 0.0)], "away": [(0.9, 0.9)]})
+check("a ball held over the side line is a throw-in for the player at it, without a request",
+      [(e["event"], e["team"], e["source"]) for e in ev] == [("throw_in", "home", "minimap")] and len(CALLS) == n)
+check("status: nothing left open", sp.status() == {"markets": ["corner", "throw_in", "free_kick"], "busy": False, "waiting": None})
+ev, _, _ = match(ENV, stop_s=0, throw={"home": [(0.9, 0.9)], "away": [(0.5, 0.0)]})
+check("a throw-in that never slows the clock counts too", [(e["event"], e["team"]) for e in ev] == [("throw_in", "away")])
+ev, _, _ = match(ENV, gap=True)
+check("a lost picture may have hidden a set piece", any(len(e["maybe"]) == 3 for e in unknown(ev)))
+ANSWER.update(kind="corner", confidence=0.9)
 FAIL["code"] = 401
 ev, log, sp = match(ENV)
-check("a bad key: logged without the key, nothing breaks", not ev and "HTTP 401 invalid_api_key" in log and "sk-secret" not in log and sp.errors == 1)
+check("a bad key: logged without the key, nothing breaks", not named(ev) and len(unknown(ev)) == 1 and "HTTP 401 invalid_api_key" in log and "sk-secret" not in log and sp.errors == 1)
 FAIL["code"] = 0
 v = OpenAIVision("k", base=BASE, max_calls=0)
 try:
@@ -146,8 +186,8 @@ if (ROOT / "output_videos" / "set_piece_signals_videoplayback.jsonl").exists():
         def classify(self, shots, duration, hint=""):
             self.calls += 1
             start = shots[0][0]
-            kind = next((k for t, k, _ in probe.REFERENCE if abs(t - start) < 6), "other")
-            return {"kind": kind, "confidence": 0.9, "reason": ""}
+            kind, team = next(((k, w) for t, k, w in probe.REFERENCE if abs(t - start) < 6), ("goal_kick", None))
+            return {"kind": kind, "team": team, "confidence": 0.9, "reason": ""}
 
     events = []
     with contextlib.redirect_stdout(io.StringIO()):
@@ -162,7 +202,7 @@ if (ROOT / "output_videos" / "set_piece_signals_videoplayback.jsonl").exists():
         sp.wait()
     found, missed, wrong = probe.compare(events)
     print(f"     reference match: {found}/{len(probe.REFERENCE)}, {sp.vision.calls} requests, missed {missed}, wrong {wrong}")
-    check("reference match: all 10 corners and the offside, right teams, nothing extra", found == len(probe.REFERENCE) and not wrong)
+    check("reference match: all 10 corners, 3 throw-ins, 3 free kicks and the offside, no wrong team, nothing extra", found == len(probe.REFERENCE) and not wrong)
 else:
     print("SKIP reference match (run set_piece_probe.py videoplayback.mp4 --dry first)")
 

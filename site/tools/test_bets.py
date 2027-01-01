@@ -278,6 +278,64 @@ check("the refund is in the ledger and in notifications",
 check("a refunded bet is not counted as wagered", c.get("/api/bets", headers=auth(carol)).json()["summary"]["wagered"] == 1100)
 check("a stopped game is no longer listed", c.get("/api/games", headers=auth(bob)).json()["games"] == [])
 
+# ---- corners, throw-ins and free kicks --------------------------------------------------------------------------------------------
+SP = {"run": "r1", "markets": ["corner", "throw_in", "free_kick"], "busy": False, "now": 100.0, "waiting": None}
+check("a worker without set pieces offers only the two old markets", set(odds.markets(STATE)) == {"result", "next_goal"})
+c.post("/api/devices/pitch-01/golive", headers=auth(alice))
+STATE.update(score=[0, 0], minute="20'", clock="20:00", events=[], set_pieces=SP, period=1)
+rb._state_cache.clear()
+mk = c.get("/api/games/pitch-01/markets", headers=auth(bob)).json()["markets"]
+check("set-piece markets are offered when the worker can find them", {"next_corner", "next_throw_in", "next_free_kick"} <= set(mk) and mk["next_corner"]["open"])
+check("their prices add up to the house margin", all(1.04 < sum(1 / o["odds"] for o in m["options"]) < 1.12 for m in mk.values()))
+mk = c.get("/api/games/pitch-01/markets?currency=NGN", headers=auth(bob)).json()["markets"]
+check("Naira: corners yes, throw-ins and free kicks play coins only", "next_corner" in mk and "next_throw_in" not in mk and "next_free_kick" not in mk)
+check("closed while a set piece is going on", not odds.markets(dict(STATE, set_pieces=dict(SP, busy=True)))["next_corner"]["open"])
+check("closed near the end and in extra time", not odds.markets(dict(STATE, minute="86'"))["next_corner"]["open"]
+      and not odds.markets(dict(STATE, minute="95'", period=3))["next_corner"]["open"])
+
+
+def piece(pick, events, final=False, market="next_corner", sp=None, **extra):
+    b = {"market": market, "pick": pick, "mark": odds.mark({"set_pieces": SP}, market)}
+    r = odds.settle(b, [0, 0], events, final, SP if sp is None else {**SP, **sp})
+    return r and r[0]
+
+
+def ev(event, t, team=None, **k):
+    return {"event": event, "time": t, "team": team, **k}
+
+
+FT = ev("full_time", 900)
+check("the next corner decides", piece("home", [ev("corner", 130, "home")]) == "won" and piece("away", [ev("corner", 130, "home")]) == "lost")
+check("only events after the bet count", piece("home", [ev("corner", 90, "home")]) is None
+      and piece("away", [ev("corner", 90, "home"), ev("corner", 150, "away"), ev("corner", 170, "home")]) == "won")
+check("other set pieces do not decide it", piece("home", [ev("throw_in", 130, "away"), ev("offside", 140, "away")]) is None)
+check("an event right after the bet is refunded", piece("home", [ev("corner", 103, "home")]) == "void")
+check("an unknown side is refunded", piece("home", [ev("free_kick", 130, None)], market="next_free_kick") == "void")
+check("a doubtful answer is refunded", piece("home", [ev("corner", 130, "home", maybe=["corner"])]) == "void")
+check("a stoppage nobody could name refunds what it may have been",
+      piece("home", [ev("set_piece_unknown", 130, maybe=["throw_in", "free_kick"]), ev("throw_in", 150, "home")], market="next_throw_in") == "void"
+      and piece("home", [ev("set_piece_unknown", 130, maybe=["throw_in", "free_kick"]), ev("corner", 150, "home")]) == "won")
+check("nothing is decided past a stoppage still being looked at", piece("home", [ev("corner", 150, "away")], sp={"waiting": 130}) is None
+      and piece("home", [ev("corner", 150, "away")], final=True, sp={"waiting": 130}) == "void"
+      and piece("home", [ev("corner", 125, "home")], sp={"waiting": 130}) == "won")
+check("no more corners: decided at the end of normal time", piece("none", [FT]) == "won" and piece("home", [FT], True) == "lost"
+      and piece("none", [ev("period_end", 800, period=2), ev("corner", 950, "home")]) == "won")
+check("half time decides nothing", piece("none", [ev("period_end", 400, period=1), ev("period_start", 420, period=2)]) is None)
+check("a game stopped early is refunded, not 'no more corners'", piece("none", [], final=True) == "void")
+check("a restarted worker refunds", piece("home", [ev("corner", 130, "home")], sp={"run": "r2"}) == "void")
+
+r1, r2 = bet(carol, "next_corner", "home", 200), bet(carol, "next_throw_in", "away", 200)
+check("set-piece bets are placed", r1.status_code == 200 and r2.status_code == 200 and r1.json()["bet"]["market_title"] == "Next corner kick")
+was = r2.json()["balance"]
+STATE.update(events=[ev("corner", 130.0, "home", score="0-0"), ev("throw_in", 140.0, None, score="0-0")])
+rb._state_cache.clear()
+got = {b["id"]: b for b in c.get("/api/bets", headers=auth(carol)).json()["bets"]}
+g1, g2 = got[r1.json()["bet"]["id"]], got[r2.json()["bet"]["id"]]
+check("the corner bet won and the unclear throw-in was refunded", g1["status"] == "won" and g2["status"] == "void"
+      and c.get("/api/wallet", headers=auth(carol)).json()["balance"] == was + g1["payout"] + 200)
+c.post("/api/devices/pitch-01/stop", headers=auth(alice))
+STATE.pop("set_pieces")
+
 # ---- settings -------------------------------------------------------------------------------------------------------------------------------------------------------
 me = c.get("/api/me", headers=auth(bob)).json()
 check("me has a username and bio", me["username"] == "bob" and me["bio"] == "")

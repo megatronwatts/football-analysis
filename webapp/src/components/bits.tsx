@@ -1,14 +1,21 @@
 "use client";
 
 import { useState } from "react";
+import { usePhoto } from "@/lib/usePhoto";
 import { Modal } from "./Modal";
 import type { BetStatus } from "@/lib/types";
 
-export function Avatar({ name, size = 36, ring }: { name: string; size?: number; ring?: string }) {
+/** `user` is a real @username, whose profile photo is shown when there is one. */
+export function Avatar({ name, user, size = 36, ring }: { name: string; user?: string; size?: number; ring?: string }) {
+  const photo = usePhoto(user);
+  const [broken, setBroken] = useState("");
   return (
     <span className="avatar" aria-hidden="true"
       style={{ width: size, height: size, fontSize: size * 0.42, ...(ring ? { boxShadow: `0 0 0 3px ${ring}` } : {}) }}>
-      {name.replace(/^@/, "").slice(0, 1).toUpperCase() || "?"}
+      {photo && broken !== photo
+        // eslint-disable-next-line @next/next/no-img-element -- a small picture from our own API
+        ? <img src={photo} alt="" width={size} height={size} loading="lazy" onError={() => setBroken(photo)} />
+        : name.replace(/^@/, "").slice(0, 1).toUpperCase() || "?"}
     </span>
   );
 }

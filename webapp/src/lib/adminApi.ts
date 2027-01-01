@@ -13,6 +13,16 @@ export class AdminApiError extends Error {
   }
 }
 
+/** Saves a file that only admins may open (a plain link cannot carry the sign-in). */
+export async function adminDownload(path: string, name: string) {
+  const res = await fetch(path, { headers: { Authorization: `Bearer ${adminToken() ?? ""}` } });
+  if (!res.ok) throw new AdminApiError("The file could not be downloaded.", res.status);
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 export async function aapi<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const token = adminToken();
   let res: Response;

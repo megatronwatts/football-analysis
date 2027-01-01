@@ -10,14 +10,19 @@ SRC=$(pwd)
 
 echo "== system packages"
 apt-get update -q
-apt-get install -y -q python3-venv python3-dbus python3-gi python3-cryptography bluez network-manager dnsmasq-base rfkill
+apt-get install -y -q python3-venv python3-dbus python3-gi python3-cryptography bluez network-manager dnsmasq-base rfkill openssh-client
 
 echo "== files"
 id fastbox >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin --groups video fastbox
 install -d -m 755 /opt/fastbox /etc/fastbox
-install -m 644 stream.py portal.py ble.py requirements.txt /opt/fastbox/
+install -m 644 stream.py portal.py ble.py update.py guard.py VERSION requirements.txt /opt/fastbox/
 install -m 755 fastbox.py /opt/fastbox/
-sed -i 's/\r$//' /opt/fastbox/*.py /opt/fastbox/requirements.txt
+sed -i 's/\r$//' /opt/fastbox/*.py /opt/fastbox/requirements.txt /opt/fastbox/VERSION
+# what this copy brings replaces any half-tried update from the website
+rm -rf /var/lib/fastbox/pending.json /var/lib/fastbox/previous /var/lib/fastbox/update_note.json
+# the public half of the key that updates are signed with (site/tools/make_release.py keygen); without it the box takes no updates
+if [ -f release_signers ]; then install -m 644 release_signers /etc/fastbox/release_signers; sed -i 's/\r$//' /etc/fastbox/release_signers
+else echo "   (no release_signers file: this box cannot be updated from the website)"; fi
 ln -sf /opt/fastbox/fastbox.py /usr/local/bin/fastbox
 [ -f /etc/fastbox/config.json ] || install -m 644 config.example.json /etc/fastbox/config.json
 [ -d /opt/fastbox/.venv ] || python3 -m venv /opt/fastbox/.venv
@@ -47,6 +52,8 @@ StartLimitIntervalSec=0
 [Service]
 # a copied card has no SSH host keys of its own yet
 ExecStartPre=-/usr/bin/ssh-keygen -A
+# goes back to the old software when an update does not start
+ExecStartPre=-/usr/bin/python3 /opt/fastbox/guard.py
 ExecStart=/usr/bin/python3 -u /opt/fastbox/fastbox.py run
 Restart=always
 RestartSec=3

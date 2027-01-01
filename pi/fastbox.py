@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -25,6 +26,7 @@ import urllib.request
 from pathlib import Path
 
 import portal
+import update
 
 HERE = Path(__file__).resolve().parent
 CONFIG = Path(os.environ.get("FASTBOX_CONFIG", "/etc/fastbox/config.json"))
@@ -92,6 +94,7 @@ class Box:
         self.server, self.offline_since, self.child_retry = None, None, 0.0
         self.ble = None
         self.started = time.monotonic()
+        self.updating, self.noted = threading.Lock(), False
 
     # ---- identity
     def blank(self):
@@ -126,6 +129,49 @@ class Box:
             if time.monotonic() > end:
                 return "no_internet"
             time.sleep(4)
+
+    def tell_website(self, note):
+        """What became of an update. It leaves the picture status alone; the next ordinary heartbeat follows anyway."""
+        req = urllib.request.Request(self.api + "/api/device/heartbeat", method="POST",
+                                     data=json.dumps({"version": update.version(), "note": note}).encode(), headers={
+                                         "Content-Type": "application/json", "User-Agent": "fastbox",
+                                         "X-Device-Id": self.ident["device_id"], "X-Device-Secret": self.ident["device_secret"]})
+        try:
+            urllib.request.urlopen(req, timeout=20).close()
+        except (OSError, ValueError):
+            pass
+
+    def obey(self, command):
+        """The owner pressed Restart or Update on the website."""
+        if self.setup_lock.locked() or not self.updating.acquire(blocking=False):
+            return
+        try:
+            print("box: the owner asked for:", command, flush=True)
+            if command == "restart":
+                subprocess.run(["systemctl", "reboot"], timeout=30)
+            elif command == "update":
+                try:
+                    version, files = update.check(update.fetch(self.api, self.ident))
+                    update.install(version, files)
+                except update.Refused as e:
+                    print("box: no update:", e, flush=True)
+                    return self.tell_website(str(e))
+                print("box: version", version, "is in place, starting it", flush=True)
+                os.kill(os.getpid(), signal.SIGTERM)             # systemd starts the new version
+        except Exception as e:
+            print("box: could not do that:", repr(e), flush=True)
+            self.tell_website("That did not work. Unplug the box, wait ten seconds and plug it in again.")
+        finally:
+            self.updating.release()
+
+    def reached_website(self):
+        if update.pending():
+            print("box: version", update.version(), "works", flush=True)
+            update.confirm()
+            self.tell_website("")
+        elif update.note() and not self.noted:
+            self.noted = True
+            self.tell_website(update.note())
 
     # ---- set-up (Bluetooth and hotspot page both end here)
     def set_up(self, req, report):
@@ -220,7 +266,7 @@ class Box:
     # ---- streamer
     def start_streamer(self):
         with self.child_lock:
-            conf = {k: v for k, v in self.cfg.items() if k != "portal_port"} | self.ident
+            conf = {k: v for k, v in self.cfg.items() if k != "portal_port"} | self.ident | {"version": update.version(), "can": update.can()}
             if conf.get("fallback_source"):
                 conf["fallback_source"] = str(HERE / conf["fallback_source"])
             kw = {}
@@ -239,6 +285,10 @@ class Box:
     def follow(self, child):
         for line in child.stdout:
             print("stream:", line.rstrip(), flush=True)
+            if line.startswith("command: ") and child is self.child:
+                threading.Thread(target=self.obey, args=(line.split()[1],), daemon=True).start()
+            if line.startswith("heartbeat: ok") and child is self.child:
+                threading.Thread(target=self.reached_website, daemon=True).start()
             if line.startswith("heartbeat: website said 401"):
                 if child is self.child and self.ask_website(dict(self.ident)) == "bad_label" and child is self.child:
                     print("box: the website no longer accepts this box's secret; it can be set up again", flush=True)
@@ -281,6 +331,10 @@ class Box:
                     self.offline_since = now
                 elif not self.server and not in_session and now - self.offline_since > HOTSPOT_AFTER_S:
                     self.open_hotspot()
+        if online and now - self.started > 900 and not self.blank() and update.pending():
+            # it starts, but in a quarter of an hour it did not get through to the website: the old one did
+            if update.guard.put_back("The new version could not reach the website. The box went back to its old software."):
+                os.kill(os.getpid(), signal.SIGTERM)
         if self.ble:
             self.ble.advertise(self.blank() or not online or in_session or now - self.started < VISIBLE_AFTER_BOOT_S)
 
@@ -304,7 +358,6 @@ def run():
     print(f"box: {box.name()}, {'blank, waiting to be set up' if box.blank() else 'set up as ' + box.ident['device_id']}", flush=True)
     box.ble = ble.Ble(dbus.SystemBus(), box)
     threading.Thread(target=box.loop, daemon=True).start()
-    import signal
     loop = GLib.MainLoop()
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, loop.quit)
     try:
@@ -327,6 +380,7 @@ def main():
         run()
     elif a.command == "status":
         ident = read_json(STATE)
+        print("version:", update.version())
         print("box id: ", ident.get("device_id", "(blank)"))
         print("name:   ", "FastBox-" + (ident.get("device_id", "")[-4:] or serial_tail()))
         print("network:", "online" if portal.is_online() else "offline")

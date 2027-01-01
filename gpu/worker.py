@@ -51,6 +51,8 @@ ANALYTICS_HZ = float(os.environ.get("ANALYTICS_HZ", "10"))   # minimap tracking 
 VIEW_SECRET = os.environ.get("VIEW_SECRET", "")              # set by the API server; empty = viewer URLs are open (local testing)
 DEVICE_ID = os.environ.get("DEVICE_ID", "")                  # which device this pod serves (tags the saved summary)
 
+RUN_ID = os.urandom(6).hex()
+
 app = FastAPI()
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
@@ -102,7 +104,7 @@ def store_goal_check(event, result):
 
 
 def add_set_piece(event):
-    """A corner or an offside, reported when play restarts (or when the image model answers)."""
+    """A corner, throw-in, free kick or offside, reported when play restarts (or when the image model answers)."""
     event["time"] = round(event["time"] - (S.started_at or 0), 1)
     event["timestamp"] = fmt(event["time"])
     with S.lock:
@@ -214,7 +216,7 @@ def analytics_loop():
         if mm["visible"]:
             period.update(mm)
             if mm["ball"] is not None:
-                SET_PIECES.ball(t, mm["ball"])
+                SET_PIECES.ball(t, mm["ball"], mm)
         if not (active and mm["visible"]):
             with S.lock:
                 S.hud = mm["visible"]
@@ -286,12 +288,23 @@ def tracking_loop():
             frames, t0 = 0, time.time()
 
 
+def set_piece_status():
+    """What the website needs before it takes or decides a bet on a corner, throw-in or free kick. Times are in seconds since
+    the stream began, like the event times; `run` changes when the worker restarts and the times start again."""
+    st = SET_PIECES.status()
+    zero = S.started_at or 0
+    return {"run": RUN_ID, "markets": st["markets"] if S.started_at else [], "busy": st["busy"],
+            "now": round(time.monotonic() - zero, 1) if S.started_at else 0,
+            "waiting": None if st["waiting"] is None else round(st["waiting"] - zero, 1)}
+
+
 def match_summary():
+    pieces = set_piece_status()           # before the events are read: an answer that arrives in between is then in the list
     with S.lock:
         st = S.state
         out = {"device_id": DEVICE_ID, "score": st["score"], "home_team": st["home_team"], "away_team": st["away_team"],
                "clock": st["clock"], "minute": st["minute"],
-               "events": list(st["events"])}
+               "events": list(st["events"]), "set_pieces": pieces}
         if S.stats is not None:
             out["stats"] = S.stats.summary(S.mm_tracker)
         return out
@@ -307,6 +320,7 @@ def post_results(attempts=6):
         return False
     import json as _json
     import urllib.request
+    SET_PIECES.wait_briefly(20)           # bets may depend on the last answers
     body = _json.dumps(match_summary()).encode()
     for i in range(attempts):
         req = urllib.request.Request(RESULTS_URL, data=body, method="POST",
@@ -421,7 +435,9 @@ def summary(vt: str = Query("")):
 def state(vt: str = Query("")):
     need_view(vt)
     S.state["stream_live"] = stream_live()
-    return JSONResponse(S.state)
+    pieces = set_piece_status()           # before the events are read, see match_summary
+    with S.lock:
+        return JSONResponse({**S.state, "set_pieces": pieces})
 
 
 @app.websocket("/ingest")

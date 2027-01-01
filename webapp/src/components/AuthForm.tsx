@@ -10,6 +10,7 @@ import { Choice, GameTags } from "./Choice";
 import { CodeForm } from "./CodeStep";
 import { Icon, Seal } from "./Icon";
 import { BRAND } from "./Logo";
+import { PhotoPicker } from "./PhotoPicker";
 import { SplitShell } from "./SplitShell";
 
 interface Signed { token: string; email: string }
@@ -99,23 +100,32 @@ function Signup({ query }: { query: string }) {
   const router = useRouter();
   const [step, setStep] = useState<Step>("type");
   const [role, setRole] = useState<Role>(hasLabel() ? "streamer" : "bettor");
-  const [f, setF] = useState({ first: "", last: "", email: "", password: "", confirm: "", username: "", bio: "" });
+  const [f, setF] = useState({ first: "", last: "", email: "", password: "", confirm: "", username: "", bio: "", ref: "" });
   const [games, setGames] = useState<string[]>([]);
   const [ticket, setTicket] = useState<Ticket>({ ticket: "", masked: "" });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [referrer, setReferrer] = useState("");
+  const [account, setAccount] = useState("");           // the username the new account got, for the photo
+  useEffect(() => { const ref = new URLSearchParams(window.location.search).get("ref") ?? ""; if (/^[0-9a-z]{8}$/i.test(ref)) setF((x) => ({ ...x, ref: ref.toUpperCase() })); }, []);
   const put = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const at = STEPS.findIndex((s) => s[0] === step);
   const run = async (job: () => Promise<void>) => { setError(""); setBusy(true); try { await job(); } catch (e) { setError((e as Error).message); } setBusy(false); };
   const sendCode = async () => setTicket(await api<Ticket>("/api/me/verify/start", { method: "POST" }));
 
+  const info = () => run(async () => {
+    const ref = f.ref.replace(/[\s-]/g, "");
+    setReferrer(ref ? (await api<{ by: string }>(`/api/referral/${encodeURIComponent(ref)}`)).by : "");
+    setStep("password");
+  });
   const create = () => run(async () => {
     if (f.password.length < 8 || !/\d/.test(f.password) || !/[A-Za-z]/.test(f.password)) throw new Error("Use at least 8 characters, with numbers and letters.");
     if (f.password !== f.confirm) throw new Error("The two passwords do not match.");
-    const r = await api<Signed>("/api/signup", { method: "POST", body: { email: f.email.trim(), password: f.password, name: `${f.first.trim()} ${f.last.trim()}`.trim(), role } });
+    const r = await api<Signed>("/api/signup", { method: "POST", body: { email: f.email.trim(), password: f.password, name: `${f.first.trim()} ${f.last.trim()}`.trim(), role, ref: f.ref.trim() || undefined } });
     saveSession(r.token, r.email, true);
     // The account exists from here on, so nothing below may send the person back to this step.
     const me = await api<Me>("/api/me").catch(() => null);
+    setAccount(me?.username ?? "");
     setF((x) => ({ ...x, username: me?.username ?? "", password: "", confirm: "" }));
     if (me?.mail_ready) try { await sendCode(); setStep("verify"); return; } catch { /* the address can be confirmed later in Settings */ }
     setStep("profile");
@@ -138,12 +148,15 @@ function Signup({ query }: { query: string }) {
       {step === "type" && <form onSubmit={form(() => setStep("info"))}><h2>How will you use FastBet?</h2><p className="muted">Choose your account type to get started.</p>
         <Choice name="Account type" value={role} onChange={setRole} options={[{ value: "bettor", title: "Bettor", hint: "Watch live games and place bets in one tap" }, { value: "streamer", title: "Streamer", hint: "Host games and let your audience bet live" }]} />
         <button className="btn primary block">Continue as {role === "bettor" ? "Bettor" : "Streamer"}</button></form>}
-      {step === "info" && <form onSubmit={form(() => setStep("password"))}><h2>Create your account</h2><p className="muted">Fill in your details to get started.</p>
+      {step === "info" && <form onSubmit={form(info)}><h2>Create your account</h2><p className="muted">Fill in your details to get started.</p>
         <div className="two-fields"><div><label htmlFor="first">First Name</label><input id="first" required maxLength={29} autoComplete="given-name" value={f.first} onChange={put("first")} /></div>
           <div><label htmlFor="last">Last Name</label><input id="last" required maxLength={29} autoComplete="family-name" value={f.last} onChange={put("last")} /></div></div>
         <label htmlFor="email">Email Address</label><input id="email" type="email" required autoComplete="email" placeholder="you@example.com" value={f.email} onChange={put("email")} />
-        <button className="btn primary block">Continue</button><p className="switch"><button type="button" className="link" onClick={() => setStep("type")}>Back</button></p></form>}
+        <label htmlFor="ref">Referral Code (Optional)</label><input id="ref" maxLength={12} autoCapitalize="characters" autoComplete="off" spellCheck={false} placeholder="Enter referral code" value={f.ref} onChange={put("ref")} />
+        {error && <p className="error" role="alert">{error}</p>}
+        <button className="btn primary block" disabled={busy}>Continue</button><p className="switch"><button type="button" className="link" onClick={() => { setError(""); setStep("type"); }}>Back</button></p></form>}
       {step === "password" && <form onSubmit={form(create)}><h2>Set password</h2><p className="muted">Password must be 8+ characters, and must contain numbers and letters.</p>
+        {referrer && <p className="notice small-text">You were invited by @{referrer}.</p>}
         <PasswordField id="password" label="Enter Password" fresh value={f.password} onChange={(password) => setF({ ...f, password })} />
         <PasswordField id="confirm" label="Confirm Password" fresh value={f.confirm} onChange={(confirm) => setF({ ...f, confirm })} />
         <p className="muted small-text agree">By creating an account you agree to the <Link className="link" href="/legal/terms" target="_blank">Terms of Service</Link> and <Link className="link" href="/legal/privacy" target="_blank">Privacy Policy</Link>.</p>
@@ -152,6 +165,7 @@ function Signup({ query }: { query: string }) {
       {step === "verify" && <><h2>Verify your email</h2><CodeForm masked={ticket.masked} action="Verify Email" onResend={sendCode} onSubmit={async (code) => { await api("/api/me/verify/confirm", { method: "POST", body: { ticket: ticket.ticket, code } }); setStep("profile"); }} />
         <p className="switch"><button className="link" onClick={() => setStep("profile")}>Do this later</button></p></>}
       {step === "profile" && <form onSubmit={form(profile)}><h2>Set up your profile</h2><p className="muted">All fields are optional. You can always update this later.</p>
+        {account && <PhotoPicker username={account} />}
         <label htmlFor="username">Username</label><input id="username" maxLength={20} autoCapitalize="none" value={f.username} onChange={put("username")} />
         {role === "streamer" && <><label htmlFor="bio">Bio / Tagline (Optional)</label><textarea id="bio" rows={3} maxLength={240} value={f.bio} onChange={put("bio")} /></>}
         <p className="field-name">{role === "streamer" ? "Games You Stream" : "Interests"} (Optional)</p><GameTags value={games} onChange={setGames} />

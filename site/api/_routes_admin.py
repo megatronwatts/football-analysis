@@ -23,6 +23,7 @@ import _cash as cash
 import _ledger as ledger
 import _mail as mail
 import _payments as pay
+import _routes_people as people
 import _security as sec
 import _store as db
 
@@ -437,6 +438,7 @@ def setup(app, d):
         k = cash.kyc_of(uid)
         ex = cash.active_exclusion(uid)
         return {"id": uid, "email": u["email"], "name": u["name"], "username": u["username"], "created": u["created"], "status": u.get("status") or "active",
+                "has_photo": bool(db.one("SELECT user_id FROM avatars WHERE user_id = ?", (uid,))),
                 "deactivated": bool(u.get("deactivated")), "dob": u.get("dob"), "totals": tot, "balance_kobo": ledger.balance(uid),
                 "play_balance": db.wallet_balance(uid), "kyc": {"status": k["status"], "full_name": k.get("full_name", ""), "id_type": k.get("id_type", ""),
                                                                 "id_last4": k.get("id_last4", ""), "note": k.get("note", "")},
@@ -866,8 +868,22 @@ def setup(app, d):
         """What bettors and streamers sent from Help -> Contact Support, open ones first."""
         rows = db.run("SELECT m.*, u.username, u.name, u.email FROM user_messages m LEFT JOIN users u ON u.id = m.user_id "
                       "ORDER BY CASE WHEN m.status = 'open' THEN 0 ELSE 1 END, m.created DESC LIMIT 200")
+        files = people.files_of([r["id"] for r in rows])
         return {"items": [{"id": r["id"], "topic": r["topic"], "body": r["body"], "status": r["status"], "created": r["created"],
-                           "username": r["username"] or "", "email": r["email"] or ""} for r in rows]}
+                           "username": r["username"] or "", "email": r["email"] or "", "files": files.get(r["id"], [])} for r in rows]}
+
+    @app.get("/api/admin/messages/{mid}/files/{fid}")
+    def message_file(mid: str, fid: str, a=Depends(need("read"))):
+        return people.download(mid, fid)
+
+    @app.delete("/api/admin/users/{uid}/avatar")
+    def remove_photo(uid: str, request: Request, a=Depends(need("users.suspend"))):
+        """A profile photo that should not be there."""
+        if not db.one("SELECT user_id FROM avatars WHERE user_id = ?", (uid,)):
+            raise HTTPException(404, "this user has no photo")
+        people.drop_avatar(uid)
+        audit(a, "photo_removed", "user", uid, {}, client_ip(request))
+        return {"ok": True}
 
     @app.post("/api/admin/messages/{mid}/close")
     def close_message(mid: str, request: Request, a=Depends(need("users.suspend"))):

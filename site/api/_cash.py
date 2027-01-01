@@ -399,7 +399,7 @@ def reject_withdrawal(wid, admin_id, reason):
 
 
 # ---- cash bets ---------------------------------------------------------------------------------------------------
-def place_bet(user, dev, market, pick, odds_now, kobo, game, goals, score, minute, key):
+def place_bet(user, dev, market, pick, odds_now, kobo, game, goals, score, minute, key, mark=None):
     """The stake leaves the wallet and the bet row appears in one transaction: both happen or neither."""
     idem_key(key)
     old = db.one("SELECT * FROM bets WHERE user_id = ? AND idempotency_key = ?", (user["id"], key))
@@ -415,8 +415,8 @@ def place_bet(user, dev, market, pick, odds_now, kobo, game, goals, score, minut
             if cap and staked_since(user["id"], now - 86400, t) + kobo > cap:
                 raise CashError("stake_limit", f"This is over your daily stake limit of {ledger.naira(cap)}.", 403)
             t.run("INSERT INTO bets (id, user_id, device_id, game, market, pick, odds, stake, status, payout, goals_at_bet, score_at_bet, "
-                  "minute_at_bet, placed_at, currency, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', 0, ?, ?, ?, ?, 'NGN', ?)",
-                  (bid, user["id"], dev["id"], game, market, pick, odds_now, kobo, goals, score, minute, now, key))
+                  "minute_at_bet, placed_at, currency, idempotency_key, mark) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', 0, ?, ?, ?, ?, 'NGN', ?, ?)",
+                  (bid, user["id"], dev["id"], game, market, pick, odds_now, kobo, goals, score, minute, now, key, mark))
             try:
                 ledger.stake_bet(t, user["id"], kobo, bid)
             except ledger.InsufficientFunds:

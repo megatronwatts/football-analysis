@@ -71,7 +71,8 @@ Not built: any real payment provider; ID verification against NIN/BVN (the KYC q
 rules (accounts are flagged on payment mismatches or by hand); email delivery of admin alerts; Postgres has not been exercised with the new
 tables here (SQLite only), so run `schema.sql` and test on a staging database first; the bettor-facing Naira screens in the web app.
 
-Environment: `CASH_ENABLED`, `PAYMENT_PROVIDER` (`sandbox`), `PAYMENT_WEBHOOK_SECRET`, `DATA_KEY`, `SANDBOX_AUTOCOMPLETE=1` (local demos only: lets a
+Environment: `CASH_ENABLED`, `CASH_MARKETS` (what Naira can be bet on; default `result,next_goal,next_corner`, add `next_throw_in,next_free_kick` once their
+detection has proved itself in play coins), `PAYMENT_PROVIDER` (`sandbox`), `PAYMENT_WEBHOOK_SECRET`, `DATA_KEY`, `SANDBOX_AUTOCOMPLETE=1` (local demos only: lets a
 user complete a sandbox deposit), `KYC_FREE_WITHDRAWN_KOBO`, `CASH_MIN_STAKE_KOBO`, `CASH_MAX_STAKE_KOBO`, `DEFAULT_DAILY_DEPOSIT_KOBO`,
 `DEFAULT_WEEKLY_DEPOSIT_KOBO`, `ADMIN_SESSION_HOURS` (8), `ADMIN_IDLE_MINUTES` (60).
 First admin: `python site/tools/new_admin.py --email you@example.com --role super` (password typed at a hidden prompt).

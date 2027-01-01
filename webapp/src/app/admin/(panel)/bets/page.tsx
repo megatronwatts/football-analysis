@@ -35,7 +35,7 @@ function Live() {
         <thead><tr><th>Bettor</th><th>Game</th><th>Market</th><th>Stake</th><th>Odds</th><th>Placed</th><th>Status</th><th>Action</th></tr></thead>
         <tbody>{data?.items.map((b) => (
           <tr key={b.id}>
-            <td>@{b.bettor}</td><td>{b.game}<small className="sub2">{b.stream_id}</small></td><td>{b.market.replace("_", " ")} · {b.pick}</td>
+            <td>@{b.bettor}</td><td>{b.game}<small className="sub2">{b.stream_id}</small></td><td>{b.market.replace(/_/g, " ")} · {b.pick}</td>
             <td>{amountOf(b.stake, b.currency)}</td><td>{b.odds.toFixed(2)}</td><td>{ago(b.placed_at)}</td><td><Pill>{b.status === "open" ? "Live" : b.status}</Pill></td>
             <td>{b.status === "open" && can(me.role, "finance") ? <button type="button" className="ad-link red" onClick={() => setVoiding(b)}>Void</button> : <span className="muted">view</span>}</td>
           </tr>))}</tbody>

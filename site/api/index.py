@@ -52,6 +52,7 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request  # no
 
 import _mail as mail  # noqa: E402
 import _routes_bets as rb  # noqa: E402
+import _routes_people as people  # noqa: E402
 import _routes_stream as rs  # noqa: E402
 import _security as sec  # noqa: E402
 import _store as db  # noqa: E402
@@ -142,11 +143,38 @@ def worker_auth(token, did):
     return bool(did) and secrets.compare_digest(token or "", worker_token_for(did))
 
 
+# ---- the software on the boxes ---------------------------------------------------------------------
+COMMAND_TTL = 600        # a restart or update the box did not pick up by then is forgotten
+
+
+def release():
+    """The newest signed box software (site/tools/make_release.py), or {} when none was made yet."""
+    try:
+        return json.loads((Path(__file__).resolve().parent / "_release.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+RELEASE = release()
+
+
+def version_of(v):
+    return tuple(int(x) for x in v.split(".")) if re.fullmatch(r"\d{1,4}(\.\d{1,4}){2}", v or "") else (0, 0, 0)
+
+
+def box_software(d):
+    can = [x for x in (d.get("can") or "").split(",") if x]
+    waiting = d.get("command") if d.get("command") and time.time() - d.get("command_at", 0) <= COMMAND_TTL else None
+    return {"version": d.get("version") or None, "can_restart": "restart" in can, "can_update": "update" in can, "latest": RELEASE.get("version"),
+            "update_available": bool(d.get("version")) and version_of(RELEASE.get("version")) > version_of(d["version"]),
+            "command": waiting, "note": d.get("box_note") or ""}
+
+
 def public_device(d):
     now = time.time()
     online = now - d.get("last_seen", 0) < 60
     return {"id": d["id"], "name": d["name"], "pod_id": d.get("pod_id"), "created": d["created"],
-            "online": online, "signal": online and bool(d.get("signal")), "live": d.get("live_until", 0) > now}
+            "online": online, "signal": online and bool(d.get("signal")), "live": d.get("live_until", 0) > now, **box_software(d)}
 
 
 def my_devices(uid):
@@ -191,8 +219,16 @@ async def signup(request: Request):
     if db.user_by_email(email):
         limiter.failed("signup:" + client_ip(request))
         raise HTTPException(409, "an account with this email already exists")
+    inviter = None
+    if str(body.get("ref") or "").strip():
+        inviter = people.owner_of_code(body["ref"])
+        if not inviter:
+            limiter.failed("signup:" + client_ip(request))
+            raise HTTPException(400, {"code": "bad_ref", "message": "We do not know that referral code. Check it, or leave it empty."})
     salt = sec.new_salt()
     uid = db.create_user(email, salt, sec.hash_secret(pw, salt))
+    if inviter:
+        db.run("UPDATE users SET referred_by = ? WHERE id = ?", (inviter["id"], uid))
     if str(body.get("name", "")).strip():
         db.set_name(uid, str(body["name"]).strip()[:60])
     limiter.failed("signup:" + client_ip(request))   # counts sign-ups too: max 8 per 5 min per address
@@ -404,6 +440,29 @@ async def claim(request: Request, user=Depends(current_user)):
 def unclaim(d=Depends(owned_device)):
     db.set_owner(d["id"], None, d["name"])
     return {"ok": True}
+
+
+def ask_box(d, command):
+    if time.time() - d.get("last_seen", 0) > 60:
+        raise HTTPException(409, "your FastBox is not online right now")
+    if command not in (d.get("can") or "").split(","):
+        raise HTTPException(409, "this FastBox runs older software that cannot do this yet")
+    db.set_command(d["id"], command)
+    return public_device(db.device(d["id"]))
+
+
+@app.post("/api/devices/{device_id}/restart")
+def restart_box(d=Depends(owned_device)):
+    return ask_box(d, "restart")
+
+
+@app.post("/api/devices/{device_id}/update")
+def update_box(d=Depends(owned_device)):
+    if not public_device(d)["update_available"]:
+        raise HTTPException(409, "your FastBox already has the latest software")
+    if d.get("live_until", 0) > time.time():
+        raise HTTPException(409, "end your live stream first")
+    return ask_box(d, "update")
 
 
 # ---- RunPod --------------------------------------------------------------------------------------------
@@ -671,14 +730,27 @@ async def heartbeat(request: Request, d=Depends(device_auth)):
     """The box reports in every ~20 s: it is online, and whether it sees a picture. Drives the set-up page."""
     raw = await request.body()
     body = json.loads(raw) if raw else {}
-    db.touch_device(d["id"], bool(body.get("signal")))
+    # version, can and note come from newer boxes only; older ones are never sent a command
+    can = [x for x in body["can"] if x in ("restart", "update")] if isinstance(body.get("can"), list) else None
+    db.box_says(d["id"], bool(body["signal"]) if "signal" in body else (None if "version" in body else False),
+                str(body["version"])[:20] if "version" in body else None, None if can is None else ",".join(can),
+                str(body["note"])[:200] if "note" in body else None)
+    command = db.take_command(d["id"], COMMAND_TTL) if can else ""
     if rs.should_auto_start(d):                         # d is the box as it was before this heartbeat
         try:
             golive(None, d)
             d = db.device(d["id"])
         except Exception as e:                          # the box must always get its answer
             print("auto-start failed:", type(e).__name__, flush=True)
-    return {"ok": True, "registered": bool(d["owner_id"]), "live": d.get("live_until", 0) > time.time()}
+    return {"ok": True, "registered": bool(d["owner_id"]), "live": d.get("live_until", 0) > time.time(), **({"command": command} if command else {})}
+
+
+@app.get("/api/device/release")
+def device_release(d=Depends(device_auth)):
+    """The newest signed software. The box checks the signature itself and trusts nothing else this server says about it."""
+    if not RELEASE:
+        raise HTTPException(404, "no release yet")
+    return RELEASE
 
 
 @app.post("/api/device/results")
@@ -689,7 +761,7 @@ async def device_results(request: Request, x_worker_token: str = Header("")):
         raise HTTPException(401, "bad worker token")
     saved = db.save_match(d["id"], d["owner_id"], payload)
     if payload.get("score"):                           # the final score decides the game's open bets
-        rb.settle_device(d["id"], payload["score"], payload.get("events") or [], final=True)
+        rb.settle_device(d["id"], payload["score"], payload.get("events") or [], final=True, sp=payload.get("set_pieces"))
     return {"saved": saved}
 
 
@@ -729,6 +801,7 @@ rb.setup(app, types.SimpleNamespace(current_user=current_user, limiter=limiter, 
                                     view_secret=VIEW_SECRET, session_secret=SESSION_SECRET, email_re=EMAIL_RE))
 
 rs.setup(app, types.SimpleNamespace(current_user=current_user))
+people.setup(app, types.SimpleNamespace(current_user=current_user, limiter=limiter, client_ip=client_ip))
 import _routes_cash as rcash  # noqa: E402
 
 rcash.setup(app, types.SimpleNamespace(current_user=current_user, limiter=limiter))      # real-money wallet (off unless CASH_ENABLED=1)

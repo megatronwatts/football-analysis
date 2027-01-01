@@ -233,7 +233,7 @@ def device_any_case(did):
 
 
 def devices_of(uid):
-    return run("SELECT id, name, pod_id, created, live_until, last_seen, signal FROM devices WHERE owner_id = ? ORDER BY created",
+    return run("SELECT id, name, pod_id, created, live_until, last_seen, signal, version, can, command, command_at, box_note FROM devices WHERE owner_id = ? ORDER BY created",
                (uid,))
 
 
@@ -243,11 +243,28 @@ def create_device(did, salt, secret_hash, name=""):
 
 
 def set_owner(did, uid, name):
-    run("UPDATE devices SET owner_id = ?, name = ? WHERE id = ?", (uid, name, did))
+    run("UPDATE devices SET owner_id = ?, name = ?, command = '' WHERE id = ?", (uid, name, did))
 
 
-def touch_device(did, signal):
-    run("UPDATE devices SET last_seen = ?, signal = ? WHERE id = ?", (now(), 1 if signal else 0, did))
+def box_says(did, signal=None, version=None, can=None, note=None):
+    """A heartbeat. None = the box did not mention it."""
+    given = {"signal": None if signal is None else int(signal), "version": version, "can": can, "box_note": note}
+    cols = {k: v for k, v in given.items() if v is not None}
+    run("UPDATE devices SET last_seen = ?" + "".join(f", {k} = ?" for k in cols) + " WHERE id = ?", [now(), *cols.values(), did])
+
+
+def set_command(did, command):
+    run("UPDATE devices SET command = ?, command_at = ?, box_note = '' WHERE id = ?", (command, now(), did))
+
+
+def take_command(did, max_age):
+    """The waiting command, handed out once; an old one is dropped instead of surprising somebody later."""
+    d = device(did)
+    if not d or not d.get("command"):
+        return ""
+    if not run("UPDATE devices SET command = '' WHERE id = ? AND command = ? RETURNING id", (did, d["command"])):
+        return ""
+    return d["command"] if now() - d["command_at"] <= max_age else ""
 
 
 def set_live(did, until):
@@ -325,6 +342,7 @@ def delete_user(uid):
         run(f"DELETE FROM {t} WHERE {col} = ?", (uid,))
     for t, col in OWNED:
         run(f"DELETE FROM {t} WHERE {col} = ?", (uid,))
+    run("UPDATE users SET referred_by = NULL WHERE referred_by = ?", (uid,))
     run("DELETE FROM users WHERE id = ?", (uid,))
 
 
@@ -387,11 +405,11 @@ def wallet_entries(uid, since=0, until=None, q="", limit=200):
 
 
 # ---- bets ----------------------------------------------------------------------------------------------------
-def create_bet(uid, did, game, market, pick, odds, stake, goals, score, minute):
+def create_bet(uid, did, game, market, pick, odds, stake, goals, score, minute, mark=None):
     bid = ordered_id()
     run("INSERT INTO bets (id, user_id, device_id, game, market, pick, odds, stake, status, payout, goals_at_bet, "
-        "score_at_bet, minute_at_bet, placed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', 0, ?, ?, ?, ?)",
-        (bid, uid, did, game, market, pick, odds, stake, goals, score, minute, now()))
+        "score_at_bet, minute_at_bet, placed_at, mark) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', 0, ?, ?, ?, ?, ?)",
+        (bid, uid, did, game, market, pick, odds, stake, goals, score, minute, now(), mark))
     return bid
 
 

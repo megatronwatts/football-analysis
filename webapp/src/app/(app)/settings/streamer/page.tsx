@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { BoxSoftware } from "@/components/BoxSoftware";
 import { GameTags, WhoCanWatch } from "@/components/Choice";
 import { Modal } from "@/components/Modal";
 import { BOX } from "@/components/Logo";
@@ -12,7 +13,8 @@ import type { Device, StreamStats } from "@/lib/types";
 import { useBoxes } from "@/lib/useBoxes";
 import { usePrefs } from "@/lib/usePrefs";
 
-function ManageDialog({ box, onClose, onGone }: { box: Device; onClose: () => void; onGone: () => void }) {
+function ManageDialog({ box: first, onClose, onGone }: { box: Device; onClose: () => void; onGone: () => void }) {
+  const [box, setBox] = useState(first);
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -37,6 +39,7 @@ function ManageDialog({ box, onClose, onGone }: { box: Device; onClose: () => vo
         <div><dt>Serial number</dt><dd>{box.id}</dd></div>
         <div><dt>Streaming</dt><dd>{box.live ? "Live now" : "Not live"}</dd></div>
       </dl>
+      <BoxSoftware box={box} onChange={setBox} />
       {!confirm ? (
         <div className="row">
           <Link className="btn block" href="/setup">Change Wi-Fi or Add a Box</Link>
@@ -52,7 +55,6 @@ function ManageDialog({ box, onClose, onGone }: { box: Device; onClose: () => vo
           </div>
         </>
       )}
-      <p className="muted small-text">Restart and firmware updates are not available from here yet.</p>
     </Modal>
   );
 }
