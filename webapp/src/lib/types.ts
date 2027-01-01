@@ -28,6 +28,7 @@ export interface MatchEvent {
   score?: string;
   minute?: string;
   timestamp?: string;
+  time?: number;
   name?: string;
   unseen?: boolean;
   joined_late?: boolean;

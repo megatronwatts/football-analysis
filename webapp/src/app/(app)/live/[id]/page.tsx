@@ -6,7 +6,8 @@ import { useEffect, useState } from "react";
 import { BOX } from "@/components/Logo";
 import { Modal } from "@/components/Modal";
 import { Pitch } from "@/components/Pitch";
-import { SplitBar } from "@/components/SplitBar";
+import { MatchFx } from "@/components/MatchFx";
+import { SplitStats } from "@/components/SplitStats";
 import { ReactionLayer, Chat } from "@/components/Social";
 import { ShareLink } from "@/components/ShareLink";
 import { Totals } from "@/components/Totals";
@@ -153,6 +154,7 @@ export default function Live() {
             ) : (
               <p>{video ? "The picture shows here while your box is streaming." : "Video is off."}</p>
             )}
+            {video && videoUrl && <MatchFx state={state} stateUrl={session?.state_url} home={state?.home_team?.name ?? "Home"} away={state?.away_team?.name ?? "Away"} />}
             {activity?.reactions_on && <ReactionLayer counts={activity.reactions} />}
           </div>
           {ready && <button className="btn small" onClick={() => setEnding("confirm")}>End Stream</button>}
@@ -176,13 +178,7 @@ export default function Live() {
             <b>{state?.score?.[1] ?? "–"}</b>
             <span className="side away-side" title={state?.away_team?.name ?? undefined}>{state?.away_team?.code ?? "Away"}</span>
           </div>
-          <SplitBar icon="⚽" label="Possession" home={possession?.home ?? null} away={possession?.away ?? null} />
-          <SplitBar icon="🚀" label="Momentum"
-            home={momentum === null ? null : (momentum + 1) * 50}
-            away={momentum === null ? null : (1 - momentum) * 50} />
-          <SplitBar icon="🎯" label="Likely to score (team on the ball)"
-            home={chance !== null && state?.possession === "home" ? chance : null}
-            away={chance !== null && state?.possession === "away" ? chance : null} />
+          <SplitStats possession={possession} momentum={momentum} chance={chance} side={state?.possession ?? null} chanceLabel="Likely to score (team on the ball)" />
         </section>
 
         <section className="card">

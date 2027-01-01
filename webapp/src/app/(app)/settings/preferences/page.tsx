@@ -3,13 +3,15 @@
 import { useEffect, useState } from "react";
 import { Switch } from "@/components/Switch";
 import { api } from "@/lib/api";
-import { cue, saveFeel } from "@/lib/feedback";
+import { cue, effectsOn, saveFeel, setEffects } from "@/lib/feedback";
 import type { Prefs } from "@/lib/types";
 
 type Theme = "system" | "light" | "dark";
 
 export default function Preferences() {
   const [p, setP] = useState<Prefs | null>(null);
+  const [fx, setFx] = useState(true);
+  useEffect(() => setFx(effectsOn()), []);
   const [error, setError] = useState("");
   const [theme, setTheme] = useState<Theme>("system");
 
@@ -53,7 +55,8 @@ export default function Preferences() {
         <h2>Sounds &amp; Haptics</h2>
         {!p ? <div className="spinner" aria-label="Loading" /> : (
           <>
-            <Switch label="Sound effects" hint="A short sound when you place a bet and when a bet settles." checked={p.sound} onChange={(v) => feel("sound", v)} />
+            <Switch label="Sound effects" hint="A short sound when you place a bet, when a bet settles and when a goal goes in." checked={p.sound} onChange={(v) => feel("sound", v)} />
+            <Switch label="Match effects" hint="Fire, ribbons and the goal animation over live games. Saved on this device." checked={fx} onChange={(v) => { setEffects(v); setFx(v); }} />
             <Switch label="Haptic feedback" hint="Vibrates when you place a bet and when a bet settles (phones only)." checked={p.haptics} onChange={(v) => feel("haptics", v)} />
           </>
         )}

@@ -7,7 +7,8 @@ import { Avatar } from "@/components/bits";
 import { Modal } from "@/components/Modal";
 import { Icon, Seal } from "@/components/Icon";
 import { Chat, ReactionLayer, Reactions } from "@/components/Social";
-import { SplitBar } from "@/components/SplitBar";
+import { MatchFx } from "@/components/MatchFx";
+import { SplitStats } from "@/components/SplitStats";
 import { api, ApiError } from "@/lib/api";
 import { money, newKey, useMoney } from "@/lib/money";
 import { usePrefs } from "@/lib/usePrefs";
@@ -212,13 +213,13 @@ export default function GamePage() {
               // eslint-disable-next-line @next/next/no-img-element -- an MJPEG stream
               <img src={videoUrl} alt="Live game video" onError={() => { setVideoUrl(""); setTimeout(() => setVideoUrl(streamUrl), 3000); }} />
             ) : <p>{game.live ? "Waiting for the picture…" : "This game is not live right now."}</p>}
+            {videoUrl && <MatchFx state={state} stateUrl={stateUrl} home={home} away={away} />}
             {activity?.reactions_on && <ReactionLayer counts={activity.reactions} />}
             {videoUrl && <button type="button" className="full-btn" onClick={fullScreen} aria-label={full ? "Leave full screen" : "Full screen"}><Icon name={full ? "close" : "full"} /></button>}
             {full && (
               <div className="overlay">
                 <div className="duel"><span><small>{home}</small></span><b>{sc[0]}</b><i>—<small>{state?.minute || state?.clock || ""}</small></i><b>{sc[1]}</b><span><small>{away}</small></span></div>
-                <SplitBar icon="⚽" label="Possession" home={poss?.home ?? null} away={poss?.away ?? null} />
-                <SplitBar icon="🚀" label="Momentum" home={momentum === null ? null : (momentum + 1) * 50} away={momentum === null ? null : (1 - momentum) * 50} />
+                <SplitStats possession={poss} momentum={momentum} chance={chance} side={state?.possession ?? null} />
               </div>
             )}
           </div>
@@ -228,19 +229,16 @@ export default function GamePage() {
           <div className="row between"><h2>Players</h2><span className="muted">{home} vs {away}</span></div>
           <div className="scoreboard">
             <span className="side home-side row"><Avatar name={game.streamer} user={game.streamer} size={40} /></span>
-            <b>{sc[0]}</b>
+            <b key={`h${sc[0]}`} className="score-pop">{sc[0]}</b>
             <span className="clock"><i>—</i>{state?.minute || state?.clock || game.minute || "–"}</span>
-            <b>{sc[1]}</b>
+            <b key={`a${sc[1]}`} className="score-pop">{sc[1]}</b>
             <span className="side away-side row"><Avatar name={away} size={40} /></span>
           </div>
           <div className="react-row">
             <div><b className="small-text">@{game.streamer}</b> <small className="muted">({home})</small><Reactions id={id} side="home" label={home} counts={activity?.reactions} disabled={!game.live} onChange={social} /></div>
             <div><b className="small-text">{away}</b><Reactions id={id} side="away" label={away} counts={activity?.reactions} disabled={!game.live} onChange={social} /></div>
           </div>
-          <SplitBar icon="⚽" label="Possession" home={poss?.home ?? null} away={poss?.away ?? null} />
-          <SplitBar icon="🚀" label="Momentum" home={momentum === null ? null : (momentum + 1) * 50} away={momentum === null ? null : (1 - momentum) * 50} />
-          <SplitBar icon="🎯" label="Likely to Score" home={chance !== null && state?.possession === "home" ? chance : null}
-            away={chance !== null && state?.possession === "away" ? chance : null} />
+          <SplitStats possession={poss} momentum={momentum} chance={chance} side={state?.possession ?? null} />
         </section>
       </div>
 
