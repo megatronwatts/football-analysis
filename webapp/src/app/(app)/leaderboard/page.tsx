@@ -1,22 +1,22 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Avatar, Coins, DateRangeModal } from "@/components/bits";
+import { Avatar, DateRangeModal } from "@/components/bits";
 import { Modal } from "@/components/Modal";
 import { api } from "@/lib/api";
-import { coins, endOfDay, startOfDay } from "@/lib/format";
+import { endOfDay, startOfDay } from "@/lib/format";
+import { money, moneyShort, useMoney } from "@/lib/money";
 import { GAME_NAMES, type Bet, type Bettor, type Board, type BoardRow } from "@/lib/types";
 import { BetCard } from "@/components/BetCard";
 
 type Period = "all" | "today" | "week";
 const PERIODS: [Period, string][] = [["all", "All Time"], ["today", "Today"], ["week", "This Week"]];
-const short = (n: number) => (n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : n >= 10_000 ? `${Math.round(n / 1000)}K` : coins(n));
 
 function TierPill({ tier }: { tier: BoardRow["tier"] }) {
   return <span className={`tier ${tier.toLowerCase()}`}><i aria-hidden="true">●</i> {tier}</span>;
 }
 
-function Podium({ top }: { top: BoardRow[] }) {
+function Podium({ top, cur }: { top: BoardRow[]; cur: string }) {
   if (top.length === 0) return null;
   const slots = [top[1], top[0], top[2]]; // 2nd, 1st, 3rd as on the designs
   return (
@@ -30,7 +30,7 @@ function Podium({ top }: { top: BoardRow[] }) {
                 {place === 1 && <span className="crown" aria-hidden="true">👑</span>}
                 <Avatar name={r.username} size={place === 1 ? 64 : 56} />
                 <b>@{r.username}</b>
-                <small className="muted">🪙 {short(r.won)} won</small>
+                <small className="muted">{moneyShort(r.won, cur)} won</small>
               </>
             ) : <span className="podium-empty" />}
             <div className="podium-block"><span>{place}</span></div>
@@ -41,12 +41,12 @@ function Podium({ top }: { top: BoardRow[] }) {
   );
 }
 
-function BettorModal({ username, onClose }: { username: string; onClose: () => void }) {
+function BettorModal({ username, cur, onClose }: { username: string; cur: string; onClose: () => void }) {
   const [b, setB] = useState<Bettor | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
-    api<Bettor>(`/api/leaderboard/users/${encodeURIComponent(username)}`).then(setB).catch((e) => setError((e as Error).message));
-  }, [username]);
+    api<Bettor>(`/api/leaderboard/users/${encodeURIComponent(username)}?currency=${cur}`).then(setB).catch((e) => setError((e as Error).message));
+  }, [username, cur]);
   return (
     <Modal title="Bettor Details" onClose={onClose}>
       {error && <p className="error" role="alert">{error}</p>}
@@ -60,11 +60,11 @@ function BettorModal({ username, onClose }: { username: string; onClose: () => v
             {b.bio && <p className="muted small-text">{b.bio}</p>}
           </div>
           <div className="stat-tiles">
-            <div><b className="won-text"><Coins n={b.total_won} /></b><span>Total Won</span></div>
+            <div><b className="won-text">{moneyShort(b.total_won, cur)}</b><span>Total Won</span></div>
             <div><b>{b.win_rate}%</b><span>Win Rate</span></div>
             <div><b>{b.bets_placed}</b><span>Bets Placed</span></div>
             <div><b>{b.best_odds ? b.best_odds.toFixed(2) : "–"}</b><span>Best Odds Won</span></div>
-            <div><b className="won-text"><Coins n={b.biggest_win} /></b><span>Biggest Win</span></div>
+            <div><b className="won-text">{moneyShort(b.biggest_win, cur)}</b><span>Biggest Win</span></div>
             <div><b>{b.week_rank ? `#${b.week_rank}` : "–"}</b><span>This Week Rank</span></div>
           </div>
           <h3>Recent Bets</h3>
@@ -77,6 +77,7 @@ function BettorModal({ username, onClose }: { username: string; onClose: () => v
 }
 
 export default function Leaderboard() {
+  const { cur, naira } = useMoney();
   const [period, setPeriod] = useState<Period>("all");
   const [game, setGame] = useState("");
   const [range, setRange] = useState<{ from: string; to: string }>({ from: "", to: "" });
@@ -87,7 +88,7 @@ export default function Leaderboard() {
   const [open, setOpen] = useState("");
 
   useEffect(() => {
-    const q = new URLSearchParams({ period, page: String(page) });
+    const q = new URLSearchParams({ period, page: String(page), currency: cur });
     if (game) q.set("game", game);
     if (period === "all" && range.from) q.set("since", String(startOfDay(range.from)));
     if (period === "all" && range.to) q.set("until", String(endOfDay(range.to)));
@@ -95,7 +96,7 @@ export default function Leaderboard() {
     api<Board>(`/api/leaderboard?${q}`).then((d) => { if (!stop) { setData(d); setError(""); } })
       .catch((e) => { if (!stop) setError((e as Error).message); });
     return () => { stop = true; };
-  }, [period, game, range, page]);
+  }, [period, game, range, page, cur]);
 
   const pick = (p: Period) => { setPeriod(p); setPage(1); if (p !== "all") setRange({ from: "", to: "" }); };
   const first = data ? (data.page - 1) * data.per_page : 0;
@@ -127,7 +128,7 @@ export default function Leaderboard() {
 
       {data && data.total > 0 && (
         <>
-          <Podium top={data.podium} />
+          <Podium top={data.podium} cur={cur} />
           <div className="table-wrap">
             <table className="board">
               <thead>
@@ -139,8 +140,8 @@ export default function Leaderboard() {
                   <tr key={r.rank} className={r.username === data.me_username ? "me" : ""}>
                     <td>{r.rank}</td>
                     <td><button className="link-row" onClick={() => setOpen(r.username)}><Avatar name={r.username} size={24} /> @{r.username}</button></td>
-                    <td>🪙 {short(r.wagered)}</td>
-                    <td className="won-text">🪙 {short(r.won)}</td>
+                    <td>{moneyShort(r.wagered, cur)}</td>
+                    <td className="won-text">{moneyShort(r.won, cur)}</td>
                     <td><TierPill tier={r.tier} /></td>
                     <td>{r.win_rate}%</td>
                   </tr>
@@ -149,7 +150,7 @@ export default function Leaderboard() {
             </table>
           </div>
           <div className="row between">
-            <span className="muted small-text">Tier: Gold from 100,000 won, Silver from 20,000, otherwise Bronze</span>
+            <span className="muted small-text">Tier: Gold from {naira ? "₦" : ""}100,000 won, Silver from {naira ? "₦" : ""}20,000, otherwise Bronze</span>
             <div className="pager">
               <b>{first + 1}–{first + data.rows.length}</b> of {data.total}
               <button aria-label="Previous page" disabled={data.page <= 1} onClick={() => setPage(page - 1)}>‹</button>
@@ -163,8 +164,8 @@ export default function Leaderboard() {
         <div className="you-row" aria-label="Your position">
           <span>{data.me.rank}</span>
           <span className="row"><Avatar name={data.me.username} size={24} /> @{data.me.username} (You)</span>
-          <span>🪙 {coins(data.me.wagered)}</span>
-          <span className="won-text">🪙 {coins(data.me.won)}</span>
+          <span>{money(data.me.wagered, cur)}</span>
+          <span className="won-text">{money(data.me.won, cur)}</span>
           <TierPill tier={data.me.tier} />
           <span>{data.me.win_rate}%</span>
         </div>
@@ -191,7 +192,7 @@ export default function Leaderboard() {
         <DateRangeModal from={range.from} to={range.to} action="Set Date" onClose={() => setDialog("")}
           onSet={(from, to) => { setRange({ from, to }); setPage(1); setDialog(""); }} />
       )}
-      {open && <BettorModal username={open} onClose={() => setOpen("")} />}
+      {open && <BettorModal username={open} cur={cur} onClose={() => setOpen("")} />}
     </div>
   );
 }

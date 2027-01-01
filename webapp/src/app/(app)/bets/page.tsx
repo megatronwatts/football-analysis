@@ -6,12 +6,14 @@ import { BetCard } from "@/components/BetCard";
 import { DateRangeModal } from "@/components/bits";
 import { BetModal } from "@/components/BetModal";
 import { api } from "@/lib/api";
-import { coins, endOfDay, groupByDay, startOfDay } from "@/lib/format";
+import { endOfDay, groupByDay, startOfDay } from "@/lib/format";
+import { money, useMoney } from "@/lib/money";
 import type { BetsResponse } from "@/lib/types";
 
 type Tab = "all" | "settled" | "active";
 
 export default function MyBets() {
+  const { cur } = useMoney();
   const [tab, setTab] = useState<Tab>("all");
   const [range, setRange] = useState({ from: "", to: "" });
   const [dates, setDates] = useState(false);
@@ -20,7 +22,7 @@ export default function MyBets() {
   const [open, setOpen] = useState("");
 
   useEffect(() => {
-    const q = new URLSearchParams({ status: tab });
+    const q = new URLSearchParams({ status: tab, currency: cur });
     if (range.from) q.set("since", String(startOfDay(range.from)));
     if (range.to) q.set("until", String(endOfDay(range.to)));
     let stop = false;
@@ -29,7 +31,7 @@ export default function MyBets() {
     load();
     const t = setInterval(load, 15_000); // open bets settle in the background
     return () => { stop = true; clearInterval(t); };
-  }, [tab, range]);
+  }, [tab, range, cur]);
 
   const tabs: [Tab, string, number | undefined][] = [
     ["all", "All Bets", data?.counts.all], ["settled", "Settled Bets", data?.counts.settled], ["active", "Active Bets", data?.counts.active],
@@ -57,8 +59,8 @@ export default function MyBets() {
       {data && (
         <>
           <dl className="summary-row">
-            <div><dd>🪙 {coins(data.summary.wagered)}</dd><dt>Wagered</dt></div>
-            <div><dd className="won-text">🪙 {coins(data.summary.won)}</dd><dt>Won</dt></div>
+            <div><dd>{money(data.summary.wagered, cur)}</dd><dt>Wagered</dt></div>
+            <div><dd className="won-text">{money(data.summary.won, cur)}</dd><dt>Won</dt></div>
             <div><dd>{data.summary.win_rate}%</dd><dt>Win Rate</dt></div>
           </dl>
           {data.bets.length === 0 ? (

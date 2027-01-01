@@ -1,34 +1,16 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Avatar } from "@/components/bits";
+import { CodeBoxes } from "@/components/CodeStep";
+import { Seal } from "@/components/Icon";
 import { Modal } from "@/components/Modal";
 import { PasswordDialog } from "@/components/PasswordDialog";
 import { api, ApiError, clearSession, getEmail, saveEmail } from "@/lib/api";
 import type { Me } from "@/lib/types";
 
 type Dialog = "" | "email" | "password" | "deactivate" | "delete";
-
-function CodeBoxes({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const refs = useRef<(HTMLInputElement | null)[]>([]);
-  const digits = value.padEnd(6).split("");
-  const set = (i: number, ch: string) => {
-    const next = digits.slice(); next[i] = ch || " ";
-    onChange(next.join("").replace(/\s+$/, ""));
-    if (ch && i < 5) refs.current[i + 1]?.focus();
-  };
-  return (
-    <div className="code-boxes" role="group" aria-label="Verification code">
-      {digits.map((d, i) => (
-        <input key={i} ref={(el) => { refs.current[i] = el; }} inputMode="numeric" maxLength={1} value={d.trim()} aria-label={`Digit ${i + 1}`}
-          onChange={(e) => set(i, e.target.value.replace(/\D/g, "").slice(-1))}
-          onKeyDown={(e) => { if (e.key === "Backspace" && !digits[i].trim() && i > 0) refs.current[i - 1]?.focus(); }}
-          onPaste={(e) => { const t = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6); if (t) { e.preventDefault(); onChange(t); } }} />
-      ))}
-    </div>
-  );
-}
 
 function EmailDialog({ onClose, onDone }: { onClose: () => void; onDone: (email: string) => void }) {
   const [step, setStep] = useState<"enter" | "code" | "done">("enter");
@@ -79,7 +61,7 @@ function EmailDialog({ onClose, onDone }: { onClose: () => void; onDone: (email:
       )}
       {step === "done" && (
         <>
-          <div className="badge-round ok" aria-hidden="true">✓</div>
+          <div className="center"><Seal tone="ok" /></div>
           <h3 className="center">Email Confirmed</h3>
           <p className="muted center">Your email address has been verified and changed successfully.</p>
           <button className="btn primary block" onClick={onClose}>Done</button>
@@ -89,15 +71,18 @@ function EmailDialog({ onClose, onDone }: { onClose: () => void; onDone: (email:
   );
 }
 
+const REASONS = ["Taking a break", "Betting more than I’d like", "Found a platform I prefer", "Privacy concerns", "Other"];
+
 function DangerDialog({ kind, onClose, onDone }: { kind: "deactivate" | "delete"; onClose: () => void; onDone: () => void }) {
   const [pw, setPw] = useState("");
+  const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const del = kind === "delete";
   const go = async (e: React.FormEvent) => {
     e.preventDefault(); setError(""); setBusy(true);
     try {
-      await api(del ? "/api/me" : "/api/me/deactivate", { method: del ? "DELETE" : "POST", body: { password: pw } });
+      await api(del ? "/api/me" : "/api/me/deactivate", { method: del ? "DELETE" : "POST", body: { password: pw, reason } });
       onDone();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Something went wrong.");
@@ -107,6 +92,9 @@ function DangerDialog({ kind, onClose, onDone }: { kind: "deactivate" | "delete"
   return (
     <Modal title={del ? "Delete Account" : "Deactivate Account"} onClose={onClose}>
       <form onSubmit={go}>
+        <fieldset className="radios"><legend>Please let us know why you want to {del ? "delete" : "deactivate"} your account.</legend>
+          {REASONS.map((r) => <label key={r} className="check"><input type="radio" name="reason" checked={reason === r} onChange={() => setReason(r)} /> {r}</label>)}</fieldset>
+        {reason === REASONS[1] && <p className="notice small-text">You can also set limits or take a break from betting under Help &amp; Legal, Responsible Gambling.</p>}
         <p className="muted">
           {del ? "This permanently deletes your account, bets, wallet and saved matches. Your boxes are released. It can't be undone."
             : "This hides you from the leaderboard and signs you out everywhere. To reactivate, just log back in with your usual email and password."}
@@ -165,11 +153,10 @@ export default function Account() {
 
       <section className="card">
         <h2>Login Details</h2>
-        <div className="detail-row"><span><b>Email Address</b><small className="muted block-line">{email}</small></span>
+        <div className="detail-row"><span><b>Email Address</b><small className="muted block-line">{email} {me?.email_verified && <span className="pill small ok">Verified</span>}</small></span>
           <button className="btn small" onClick={() => setDialog("email")}>Change</button></div>
         <div className="detail-row"><span><b>Password</b><small className="muted block-line">Choose a new one any time</small></span>
           <button className="btn small" onClick={() => setDialog("password")}>Change</button></div>
-        <p className="muted small-text">A phone number isn&apos;t used yet: sign-in codes by text message are not available.</p>
       </section>
 
       <section className="card">

@@ -1,0 +1,102 @@
+{
+ "terms": [
+  [
+   "About FastBet",
+   "FastBet is a real-time betting platform where bettors place wagers on live gameplay streamed by console streamers using FastBox, our proprietary HDMI capture device. By creating an account, you agree to these Terms and confirm you meet the minimum age and eligibility requirements for betting in your jurisdiction."
+  ],
+  [
+   "Eligibility",
+   "You must be of legal betting age in your jurisdiction to use FastBet. We may request identity verification at any time, including before your first withdrawal, and may suspend accounts where eligibility cannot be confirmed."
+  ],
+  [
+   "Account Responsibilities",
+   "You’re responsible for keeping your login credentials secure and for all activity on your account. Notify us immediately if you suspect unauthorized access. FastBet is not liable for losses resulting from a compromised account due to your own negligence."
+  ],
+  [
+   "Placing Bets",
+   "Odds are generated in real-time based on gameplay data captured through FastBox and analyzed using computer vision and machine learning. Odds can change rapidly, especially during key moments in a game. Once you confirm a bet, it is locked in at the odds shown at the time of confirmation."
+  ],
+  [
+   "Settlement of Bets",
+   "Bets are settled automatically based on the outcome detected from the live stream. Settlement is final once a market closes, except in cases of technical error, fraud, or a disputed result, which FastBet reserves the right to review and correct."
+  ],
+  [
+   "Voided Bets and Disruptions",
+   "If a stream is interrupted, a FastBox loses connection, or a game cannot be verified, affected bets may be voided and stakes refunded. FastBet will make reasonable efforts to notify affected users when this happens."
+  ],
+  [
+   "Wallet, Deposits, and Withdrawals",
+   "Deposits and withdrawals are processed through supported bank transfer methods. Deposits are credited once a bank transfer is matched to your account reference. FastBet is not responsible for delays, errors, or fees caused by your bank or payment provider."
+  ],
+  [
+   "Streamer Responsibilities",
+   "Streamers using FastBox must broadcast their own gameplay, may not manipulate or misrepresent game outcomes, and are responsible for the accuracy of their scheduled sessions. Streamers found manipulating outcomes for betting purposes will be permanently banned and may face legal action."
+  ],
+  [
+   "Prohibited Conduct",
+   "You may not use FastBet to launder money, collude with streamers to manipulate outcomes, operate multiple accounts to bypass limits, or use bots or automated systems to place bets."
+  ],
+  [
+   "Account Suspension and Termination",
+   "FastBet may suspend or terminate accounts that violate these Terms, engage in fraudulent activity, or pose a risk to the platform or other users. Where possible, we’ll provide notice and an opportunity to respond before permanent action is taken."
+  ],
+  [
+   "Limitation of Liability",
+   "FastBet provides the platform “as is”. We are not liable for losses arising from betting activity, technical outages, or third-party payment failures, except where required by law."
+  ],
+  [
+   "Changes to These Terms",
+   "We may update these Terms from time to time. Continued use of FastBet after changes take effect constitutes acceptance of the updated Terms."
+  ],
+  [
+   "Governing Law",
+   "These Terms are governed by the laws of the jurisdiction in which FastBet Technologies Ltd is registered, without regard to conflict of law principles."
+  ]
+ ],
+ "privacy": [
+  [
+   "Information we collect",
+   "We collect information you provide directly, such as your name, email, phone number, and payment details, as well as information generated through your use of FastBet, including betting activity, wallet transactions, device data from FastBox, and stream metadata for streamers."
+  ],
+  [
+   "How we use your information",
+   "We use your information to operate and improve FastBet, including settling bets accurately, detecting fraud and collusion, personalizing your experience, processing deposits and withdrawals, sending you notifications you’ve opted into, and complying with legal and regulatory obligations."
+  ],
+  [
+   "Computer vision and gameplay data",
+   "FastBox captures live gameplay video to detect in-game events used for odds generation and bet settlement. This data is processed to extract game events and is not used to identify individuals unless required for fraud investigation."
+  ],
+  [
+   "How we share your information",
+   "We share limited information with payment processors to facilitate deposits and withdrawals, with regulatory bodies where legally required, and with service providers who help us operate the platform under confidentiality obligations. We do not sell your personal information to third parties."
+  ],
+  [
+   "Data retention",
+   "We retain your account and transaction data for as long as your account is active and for a period afterward as required for legal, tax, and fraud prevention purposes. Deleted accounts are permanently erased after the applicable retention period."
+  ],
+  [
+   "Your choices and rights",
+   "You can review and update your notification preferences, change your account details, and request a copy or deletion of your data at any time through Settings. Some information may be retained where required by law even after a deletion request."
+  ],
+  [
+   "Security",
+   "We use industry standard measures, including encryption and access controls, to protect your information. No system is completely secure, and we encourage you to use a strong password and enable two factor authentication."
+  ],
+  [
+   "Children’s privacy",
+   "FastBet is not intended for use by anyone under the legal betting age in their jurisdiction. We do not knowingly collect information from underage individuals and will delete such accounts if identified."
+  ],
+  [
+   "International data transfers",
+   "Your information may be processed in countries other than your own. Where this occurs, we take steps to ensure appropriate safeguards are in place."
+  ],
+  [
+   "Changes to this policy",
+   "We may update this Privacy Policy periodically. We’ll notify you of material changes through the app or by email where required."
+  ],
+  [
+   "Contact us",
+   "Questions about this policy or your data can be directed to our support team through Contact Support in the Help Center."
+  ]
+ ]
+}

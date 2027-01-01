@@ -7,11 +7,15 @@ import { BOX } from "@/components/Logo";
 import { Modal } from "@/components/Modal";
 import { Pitch } from "@/components/Pitch";
 import { SplitBar } from "@/components/SplitBar";
+import { ReactionLayer, Chat } from "@/components/Social";
+import { ShareLink } from "@/components/ShareLink";
 import { Totals } from "@/components/Totals";
 import { api } from "@/lib/api";
-import { eventLabel, num, PERIOD, teamName, when } from "@/lib/format";
+import { duration, eventLabel, num, PERIOD, teamName, when } from "@/lib/format";
+import { money } from "@/lib/money";
 import { useLive } from "@/lib/useLive";
-import type { MatchRow, Shape } from "@/lib/types";
+import { useMoney } from "@/lib/money";
+import type { Activity, MatchRow, Prefs, Shape, StreamStats, StreamSummary } from "@/lib/types";
 
 const ZONE = { defensive_third: "Own third", middle_third: "Middle third", final_third: "Final third" };
 const SHAPE: [string, keyof Shape][] = [
@@ -30,6 +34,22 @@ export default function Live() {
   const [saved, setSaved] = useState<boolean | null>(null);
   const [history, setHistory] = useState<MatchRow[] | null>(null);
 
+  const [summary, setSummary] = useState<StreamSummary | null>(null);
+  const [activity, setActivity] = useState<Activity | null>(null);
+  const [link, setLink] = useState("");
+  const { cur, naira } = useMoney();
+
+  useEffect(() => {
+    const load = () => api<Activity>(`/api/games/${encodeURIComponent(id)}/activity?currency=${cur}`).then(setActivity).catch(() => {});
+    load();
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, [id, cur]);
+  useEffect(() => {
+    Promise.all([api<Prefs>("/api/me/prefs"), api<StreamStats>("/api/me/streaming")]).then(([p, s]) =>
+      setLink(`${window.location.origin}/games/${encodeURIComponent(id)}${p.visibility === "invite" ? `?invite=${s.invite}` : ""}`)).catch(() => {});
+  }, [id]);
+
   const ready = session?.status === "ready";
   const streamUrl = ready ? session.stream_url ?? "" : "";
 
@@ -47,8 +67,9 @@ export default function Live() {
     setFinalScore(state?.score ? `${state.score[0]} – ${state.score[1]}` : "");
     setEnding("working");
     try {
-      const r = await api<{ saved?: boolean }>(`/api/devices/${encodeURIComponent(id)}/stop`, { method: "POST" });
+      const r = await api<{ saved?: boolean; summary?: StreamSummary | null }>(`/api/devices/${encodeURIComponent(id)}/stop`, { method: "POST" });
       setSaved(!!r.saved);
+      setSummary(r.summary ?? null);
       setEnding("ended");
     } catch (err) {
       setEndError((err as Error).message);
@@ -84,13 +105,12 @@ export default function Live() {
   return (
     <div className="live-view">
       {ending === "confirm" && (
-        <Modal title="End your stream?" onClose={() => setEnding("")}>
-          <p className="muted">
-            This saves the match so far, then stops the analysis server. To watch again, press Go live.
-          </p>
+        <Modal title="End Stream" onClose={() => setEnding("")}>
+          <div className="center"><h3>End Your Stream?</h3>
+            <p className="muted">Any bets still open on this session will be settled based on the final result shown on screen. Bets that cannot be decided are refunded.</p></div>
           {endError && <p className="error" role="alert">{endError}</p>}
-          <button className="btn block" onClick={() => setEnding("")}>Keep streaming</button>
-          <button className="btn primary block" onClick={stop}>End stream</button>
+          <div className="row"><button className="btn block" onClick={() => setEnding("")}>Keep Streaming</button>
+            <button className="btn primary block" onClick={stop}>Yes, End Stream</button></div>
         </Modal>
       )}
       {ending === "working" && (
@@ -100,9 +120,12 @@ export default function Live() {
         </Modal>
       )}
       {ending === "ended" && (
-        <Modal title="Stream ended" onClose={() => setEnding("")}>
-          <div className="badge-round ok" aria-hidden="true">✓</div>
-          <dl className="facts">
+        <Modal title="End Stream" onClose={() => setEnding("")}>
+          <h3 className="center">Stream Ended</h3>
+          <dl className="facts boxed">
+            {summary && <><div><dt>Duration</dt><dd>{duration(summary.duration)}</dd></div>
+              <div><dt>Peak Viewers</dt><dd>{summary.peak_viewers.toLocaleString("en-US")}</dd></div>
+              <div><dt>Total Wagered</dt><dd>{money((naira ? summary.cash : summary.play).wagered, cur)}</dd></div></>}
             <div><dt>{BOX}</dt><dd>{session?.name ?? id}</dd></div>
             {finalScore && <div><dt>Score when it ended</dt><dd>{finalScore}</dd></div>}
           </dl>
@@ -110,13 +133,13 @@ export default function Live() {
             {saved ? "The match was saved. Find it under Games."
               : "The analysis server is stopped. No match was saved: nothing had been analysed yet."}
           </p>
-          <Link className="btn primary block" href="/games">Go to Games</Link>
+          <Link className="btn primary block" href="/dashboard">Done</Link>
         </Modal>
       )}
       <div className="live-main">
         <section className="card">
           <div className="row between wrap">
-            <h2>Game feed</h2>
+            <h2>Game Feed {live && !!activity?.viewers && <span className="pill small">{activity.viewers} watching</span>}</h2>
             <span className={`pill ${live && !problem ? "ok dot" : ""}`} role="status">{status}</span>
             <label className="check inline">
               <input type="checkbox" checked={video} onChange={(e) => setVideo(e.target.checked)} /> Video
@@ -130,9 +153,12 @@ export default function Live() {
             ) : (
               <p>{video ? "The picture shows here while your box is streaming." : "Video is off."}</p>
             )}
+            {activity?.reactions_on && <ReactionLayer counts={activity.reactions} />}
           </div>
-          {ready && <button className="btn small" onClick={() => setEnding("confirm")}>End stream</button>}
+          {ready && <button className="btn small" onClick={() => setEnding("confirm")}>End Stream</button>}
         </section>
+
+        {session?.live && link && <section className="card"><ShareLink url={link} text="Watch my game live on FastBet" /></section>}
 
         <section className="card">
           <div className="row between wrap">
@@ -176,6 +202,16 @@ export default function Live() {
       </div>
 
       <div className="live-side">
+        <section className="card">
+          <h2>Betting Activity</h2>
+          <dl className="stats">
+            <div><dd>{money(activity?.wagered ?? 0, cur)}</dd><dt>Wagered</dt></div>
+            <div><dd>{activity?.bets ?? 0}</dd><dt>Bets</dt></div>
+            <div><dd>{activity?.bettors ?? 0}</dd><dt>Bettors</dt></div>
+          </dl>
+          <Chat id={id} activity={activity} cur={cur} live={!!session?.live} moderate onChange={(a) => setActivity((old) => (old ? { ...old, ...a } : old))} />
+        </section>
+
         <section className="card">
           <h2>Right now</h2>
           <dl className="facts">

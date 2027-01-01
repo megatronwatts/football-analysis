@@ -72,3 +72,17 @@ export function groupByDay<T>(items: T[], at: (i: T) => number): [string, T[]][]
   }
   return out;
 }
+
+/** "Tomorrow at 8:00 PM", "Fri 9 Jan at 8:00 PM": when a planned stream starts. */
+export function planned(seconds: number, now = new Date()): string {
+  const d = new Date(seconds * 1000);
+  const t = new Date(now); t.setDate(now.getDate() + 1);
+  const day = SAME_DAY(d, now) ? "Today" : SAME_DAY(d, t) ? "Tomorrow" : d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  return `${day} at ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+}
+
+/** "10:50" or "1:02:05". */
+export function duration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds)), two = (n: number) => String(n).padStart(2, "0");
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
+}

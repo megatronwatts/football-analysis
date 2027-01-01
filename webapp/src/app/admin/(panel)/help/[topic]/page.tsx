@@ -36,7 +36,7 @@ const POLICY: Record<string, { title: string; note: string; points: string[] }> 
     "Bank account numbers are stored encrypted and shown only as the last four digits. Do not ask for or write down full numbers.", "ID document details are limited to the name, ID type and last digits.",
     "Do not export user lists or paste user details into chat, email or other tools.", "Keep reports and notes you make free of personal details that you do not need.",
     "Access is by role: ask a super admin if you need more, and give it back when you do not.", "Report any suspected leak at once as an immediate escalation."] },
-  terms: { title: "User-Facing Terms & Privacy Policy", note: "Not written yet. Terms of use and a privacy policy for a real-money betting service are legal documents and must come from a qualified lawyer licensed in Nigeria. Until they exist, do not take real deposits from the public.", points: [] },
+  terms: { title: "User-Facing Terms & Privacy Policy", note: "The wording from the designs is published at /legal/terms and /legal/privacy. It has not been checked by a lawyer. Have a qualified lawyer licensed in Nigeria review it before taking real deposits from the public.", points: [] },
 };
 
 export default function Topic({ params }: { params: Promise<{ topic: string }> }) {

@@ -48,10 +48,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import requests  # noqa: E402
-from fastapi import Depends, FastAPI, Header, HTTPException, Request  # noqa: E402
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request  # noqa: E402
 
 import _mail as mail  # noqa: E402
 import _routes_bets as rb  # noqa: E402
+import _routes_stream as rs  # noqa: E402
 import _security as sec  # noqa: E402
 import _store as db  # noqa: E402
 
@@ -104,6 +105,13 @@ def current_user(authorization: str = Header("")):
     u = db.user_by_id(p["uid"])
     if not u or p.get("ep", 0) != u.get("token_epoch", 0):      # "log out everywhere" / password change ends old sessions
         raise HTTPException(401, "please log in")
+    if p.get("sid"):                                            # sessions from before this existed have no id and stay valid
+        s = db.one("SELECT last_seen, revoked FROM user_sessions WHERE id = ? AND user_id = ?", (p["sid"], u["id"]))
+        if not s or s["revoked"]:
+            raise HTTPException(401, "please log in")
+        if db.now() - s["last_seen"] > 300:
+            db.run("UPDATE user_sessions SET last_seen = ? WHERE id = ?", (db.now(), p["sid"]))
+        u["_sid"] = p["sid"]
     return u
 
 
@@ -145,9 +153,21 @@ def my_devices(uid):
     return [public_device(d) for d in db.devices_of(uid)]
 
 
-def session_for(user):
-    exp = int(time.time() + SESSION_HOURS * 3600)
-    return {"token": sec.sign({"kind": "session", "uid": user["id"], "exp": exp, "ep": user.get("token_epoch", 0)}, SESSION_SECRET),
+def agent_name(request):
+    """"Chrome on Windows", from the browser's User-Agent header."""
+    ua = request.headers.get("user-agent", "")
+    app_ = next((n for k, n in (("Edg", "Edge"), ("OPR", "Opera"), ("SamsungBrowser", "Samsung Internet"), ("Firefox", "Firefox"), ("FxiOS", "Firefox"),
+                                ("CriOS", "Chrome"), ("Chrome", "Chrome"), ("Safari", "Safari")) if k in ua), "Browser")
+    os_ = next((n for k, n in (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows"), ("Mac OS", "macOS"),
+                               ("CrOS", "ChromeOS"), ("Linux", "Linux")) if k in ua), "unknown device")
+    return f"{app_} on {os_}"
+
+
+def session_for(user, request):
+    exp, ep, sid = int(time.time() + SESSION_HOURS * 3600), user.get("token_epoch", 0), db.new_id()
+    db.run("INSERT INTO user_sessions (id, user_id, agent, epoch, created, last_seen) VALUES (?, ?, ?, ?, ?, ?)",
+           (sid, user["id"], agent_name(request), ep, db.now(), db.now()))
+    return {"token": sec.sign({"kind": "session", "uid": user["id"], "exp": exp, "ep": ep, "sid": sid}, SESSION_SECRET),
             "email": user["email"], "expires": exp}
 
 
@@ -176,7 +196,9 @@ async def signup(request: Request):
     if str(body.get("name", "")).strip():
         db.set_name(uid, str(body["name"]).strip()[:60])
     limiter.failed("signup:" + client_ip(request))   # counts sign-ups too: max 8 per 5 min per address
-    return session_for(db.user_by_id(uid))
+    if body.get("role") in ("bettor", "streamer"):
+        db.set_prefs(uid, {"role": body["role"]})
+    return session_for(db.user_by_id(uid), request)
 
 
 @app.post("/api/waitlist")
@@ -210,13 +232,92 @@ async def login(request: Request):
         raise HTTPException(401, "wrong email or password")
     if u.get("deactivated"):                       # logging back in reactivates a deactivated account
         db.set_deactivated(u["id"], False)
-    return session_for(u)
+    if rb.prefs_of(u)["email_2fa"] and mail.ready():
+        return {"needs_code": True, **send_code(u, "login")}
+    return session_for(u, request)
+
+
+# ---- six-digit codes by email: confirming an address, and the optional second sign-in step ---------------------------
+def code_hash(kind, uid, code):
+    return hmac.new(SESSION_SECRET.encode(), f"{kind}:{uid}:{code}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def send_code(u, kind):
+    key = f"sendcode:{kind}:{u['id']}"
+    if limiter.blocked(key):
+        raise HTTPException(429, "too many codes sent; wait a few minutes")
+    limiter.failed(key)
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    try:
+        sent = mail.send(u["email"], "Your FastBet code", f"Your code is {code}. It works for 10 minutes.\n\nIf this was not you, change your password.")
+    except Exception as e:
+        print("code email not sent:", type(e).__name__, flush=True)
+        sent = False
+    if not sent:
+        raise HTTPException(503, "we could not send the email just now; try again in a minute")
+    a, _, dom = u["email"].partition("@")
+    return {"ticket": sec.sign({"kind": "code:" + kind, "uid": u["id"], "h": code_hash(kind, u["id"], code), "pw": pw_tag(u),
+                                "exp": int(time.time() + 600)}, SESSION_SECRET), "masked": f"{a[:2]}{'*' * max(len(a) - 2, 3)}@{dom}"}
+
+
+def check_code(kind, body, uid=None):
+    """-> the user the code belongs to. Eight wrong codes in five minutes lock it for a while."""
+    p = sec.verify(str(body.get("ticket", "")), SESSION_SECRET)
+    if not p or p.get("kind") != "code:" + kind or (uid and p["uid"] != uid):
+        raise HTTPException(400, "that code has expired; ask for a new one")
+    key = f"code:{kind}:{p['uid']}"
+    if limiter.blocked(key):
+        raise HTTPException(429, "too many wrong codes; wait a few minutes")
+    u = db.user_by_id(p["uid"])
+    if not u or p["pw"] != pw_tag(u) or not hmac.compare_digest(p["h"], code_hash(kind, p["uid"], str(body.get("code", "")).strip())):
+        limiter.failed(key)
+        raise HTTPException(400, "that code is wrong or has expired")
+    return u
+
+
+@app.post("/api/login/code")
+async def login_code(request: Request):
+    return session_for(check_code("login", await request.json()), request)
+
+
+@app.post("/api/me/verify/start")
+def verify_start(user=Depends(current_user)):
+    return send_code(user, "verify")
+
+
+@app.post("/api/me/verify/confirm")
+async def verify_confirm(request: Request, user=Depends(current_user)):
+    check_code("verify", await request.json(), user["id"])
+    db.run("UPDATE users SET email_verified = 1 WHERE id = ?", (user["id"],))
+    return {"ok": True}
+
+
+@app.put("/api/me/two-factor")
+async def two_factor(request: Request, user=Depends(current_user)):
+    on = bool((await request.json()).get("on"))
+    if on and not (user.get("email_verified") and mail.ready()):
+        raise HTTPException(409, "confirm your email address first")     # proves codes reach them, so nobody locks themselves out
+    db.set_prefs(user["id"], {**rb.prefs_of(user), "email_2fa": on})
+    return {"on": on}
+
+
+@app.get("/api/me/sessions")
+def sessions(user=Depends(current_user)):
+    rows = db.run("SELECT * FROM user_sessions WHERE user_id = ? AND epoch = ? AND revoked = 0 AND created > ? ORDER BY last_seen DESC LIMIT 30",
+                  (user["id"], user.get("token_epoch", 0), int(db.now() - SESSION_HOURS * 3600)))
+    return {"items": [{"id": r["id"], "agent": r["agent"], "last_seen": r["last_seen"], "current": r["id"] == user.get("_sid")} for r in rows]}
+
+
+@app.delete("/api/me/sessions/{sid}")
+def end_session(sid: str, user=Depends(current_user)):
+    db.run("UPDATE user_sessions SET revoked = 1 WHERE id = ? AND user_id = ?", (sid, user["id"]))
+    return {"ok": True}
 
 
 @app.get("/api/me")
 def me(user=Depends(current_user)):
     return {"email": user["email"], "name": user.get("name", ""), "username": rb.ensure_username(user),
-            "bio": user.get("bio", ""), "devices": my_devices(user["id"])}
+            "bio": user.get("bio", ""), "email_verified": bool(user.get("email_verified")), "mail_ready": mail.ready(), "devices": my_devices(user["id"])}
 
 
 @app.put("/api/me")
@@ -275,7 +376,7 @@ async def reset_password(request: Request):
         raise HTTPException(400, "this link has expired or was already used; ask for a new one")
     salt = sec.new_salt()
     db.set_password(u["id"], salt, sec.hash_secret(pw, salt))
-    return session_for(db.user_by_id(u["id"]))
+    return session_for(db.user_by_id(u["id"]), request)
 
 
 # ---- devices -----------------------------------------------------------------------------------------
@@ -456,12 +557,21 @@ def live_session(d=Depends(owned_device)):
 
 
 @app.post("/api/devices/{device_id}/golive")
-def golive(d=Depends(owned_device)):
-    """Go Live on the website: allow a pod for LIVE_HOURS and start it now, so it is warm when the box streams."""
+def golive(body: dict = Body(default=None), d=Depends(owned_device)):
+    """Go Live on the website: allow a pod for LIVE_HOURS and start it now, so it is warm when the box streams.
+    Optional body: {"game", "visibility"} as chosen in the Go Live pop-up."""
     was_live = d.get("live_until", 0) > time.time()
+    if body and not was_live:
+        p = rb.prefs_of(db.user_by_id(d["owner_id"]))
+        if body.get("game") in rb.GAMES:
+            p["stream_game"] = body["game"]
+        if body.get("visibility") in ("public", "invite"):
+            p["visibility"] = body["visibility"]
+        db.set_prefs(d["owner_id"], p)
     db.set_live(d["id"], int(time.time() + LIVE_HOURS * 3600))
     if not was_live:
         db.set_live_since(d["id"], int(time.time()))
+        rs.begin_stream(db.device_with_owner(d["id"]))
         rb.notify_went_live(db.device_with_owner(d["id"]))
     return {"status": pod_status(d, start=True), "live_hours": LIVE_HOURS}
 
@@ -495,9 +605,10 @@ def stop(d=Depends(owned_device)):
             saved = bool(r.ok and r.json().get("saved"))
         except Exception as e:
             print("worker did not confirm saving:", e, flush=True)
+    summary = rs.end_stream(d["id"])
     status = halt_pod(d)
     rb.void_open_bets(d["id"])                          # bets the results did not decide are refunded
-    return {"status": status, "saved": saved}
+    return {"status": status, "saved": saved, "summary": summary}
 
 
 @app.get("/api/devices/{device_id}/matches")
@@ -561,6 +672,12 @@ async def heartbeat(request: Request, d=Depends(device_auth)):
     raw = await request.body()
     body = json.loads(raw) if raw else {}
     db.touch_device(d["id"], bool(body.get("signal")))
+    if rs.should_auto_start(d):                         # d is the box as it was before this heartbeat
+        try:
+            golive(None, d)
+            d = db.device(d["id"])
+        except Exception as e:                          # the box must always get its answer
+            print("auto-start failed:", type(e).__name__, flush=True)
     return {"ok": True, "registered": bool(d["owner_id"]), "live": d.get("live_until", 0) > time.time()}
 
 
@@ -583,6 +700,7 @@ async def device_done(request: Request, x_worker_token: str = Header("")):
     d = db.device(str(payload.get("device_id", "")))
     if not d or not worker_auth(x_worker_token, d["id"]):
         raise HTTPException(401, "bad worker token")
+    rs.end_stream(d["id"])
     status = halt_pod(d)
     rb.void_open_bets(d["id"])
     return {"status": status}
@@ -610,6 +728,7 @@ import types  # noqa: E402
 rb.setup(app, types.SimpleNamespace(current_user=current_user, limiter=limiter, session_for=session_for, worker_base=worker_base,
                                     view_secret=VIEW_SECRET, session_secret=SESSION_SECRET, email_re=EMAIL_RE))
 
+rs.setup(app, types.SimpleNamespace(current_user=current_user))
 import _routes_cash as rcash  # noqa: E402
 
 rcash.setup(app, types.SimpleNamespace(current_user=current_user, limiter=limiter))      # real-money wallet (off unless CASH_ENABLED=1)

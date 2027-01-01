@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { Icon } from "./Icon";
 
 /** The pop-ups from the designs. A native <dialog>: Escape closes it and focus stays inside. */
 export function Modal({
@@ -28,13 +29,11 @@ export function Modal({
       onCancel={(e) => { e.preventDefault(); if (dismissible) onClose(); }}
       onClick={(e) => { if (dismissible && e.target === ref.current) onClose(); }}
     >
-      <div className="modal-body">
-        <div className="row between">
-          <h2 id="modal-title">{title}</h2>
-          {dismissible && <button className="link muted" onClick={onClose} aria-label="Close">✕</button>}
-        </div>
-        {children}
+      <div className="modal-head">
+        <h2 id="modal-title">{title}</h2>
+        {dismissible && <button type="button" className="modal-x" onClick={onClose} aria-label="Close"><Icon name="close" size={14} /></button>}
       </div>
+      <div className="modal-body">{children}</div>
     </dialog>
   );
 }

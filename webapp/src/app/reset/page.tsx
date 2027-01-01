@@ -48,7 +48,7 @@ export default function Reset() {
   if (token === null) return <div className="spinner page" aria-label="Loading" />;
 
   return (
-    <SplitShell title={<>Your game.<br />Live and analysed.</>} blurb="Choose a new password for your account.">
+    <SplitShell title={<>The Game Decides.<br />You Just Bet.</>} blurb="Choose a new password for your account.">
       {done ? (
         <div className="center">
           <div className="badge-round ok" aria-hidden="true">✓</div>

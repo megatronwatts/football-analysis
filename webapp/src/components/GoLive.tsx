@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import type { LiveState, Session } from "@/lib/types";
+import type { LiveState, Session, Visibility } from "@/lib/types";
 import { BOX } from "./Logo";
 import { Modal } from "./Modal";
 
@@ -21,7 +21,7 @@ const ORDER: Phase[] = ["connecting", "starting", "picture", "data", "done"];
  * Go Live: confirm, then ask the API to start this account's analysis server and follow it through the
  * stages the designs show. The box starts sending as soon as the server is up; then the live view opens.
  */
-export function GoLiveModal({ id, name, onClose }: { id: string; name: string; onClose: () => void }) {
+export function GoLiveModal({ id, name, game, visibility, onClose }: { id: string; name: string; game: string; visibility: Visibility; onClose: () => void }) {
   const router = useRouter();
   const [started, setStarted] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -62,31 +62,31 @@ export function GoLiveModal({ id, name, onClose }: { id: string; name: string; o
     };
 
     // Starting the server is the API's job; this call is what makes Go Live start a pod.
-    api(`/api/devices/${encodeURIComponent(id)}/golive`, { method: "POST" })
+    api(`/api/devices/${encodeURIComponent(id)}/golive`, { method: "POST", body: { game, visibility } })
       .then(() => { if (!stopped) tick(); })
       .catch((err: Error) => { if (!stopped) { setError(err.message); setFatal(true); } });
     return () => { stopped = true; clearTimeout(timer); clearInterval(clock); };
-  }, [started, attempt, id, router]);
+  }, [started, attempt, id, game, visibility, router]);
 
   if (!started) {
     return (
-      <Modal title="Go live?" onClose={onClose}>
-        <p className="muted">
-          Switch your console on and make sure the {BOX} is plugged into it. This starts your analysis
-          server, which runs until you end the stream or the match finishes.
-        </p>
-        <dl className="facts">
+      <Modal title="Go Live?" onClose={onClose}>
+        <div className="center"><h3>Go Live Now</h3>
+          <p className="muted">Bettors will be able to watch and place bets as soon as you go live. Switch your console on and make sure the {BOX} is plugged into it.</p></div>
+        <dl className="facts boxed">
+          <div><dt>Game</dt><dd>{game}</dd></div>
+          <div><dt>Visibility</dt><dd>{visibility === "public" ? "Public" : "Only those invited"}</dd></div>
           <div><dt>{BOX}</dt><dd>{name}</dd></div>
         </dl>
-        <button className="btn primary block" onClick={() => setStarted(true)}>Start streaming</button>
-        <button className="btn block" onClick={onClose}>Cancel</button>
+        <button className="btn primary block" onClick={() => setStarted(true)}>Start Streaming</button>
       </Modal>
     );
   }
 
   const at = ORDER.indexOf(phase);
   return (
-    <Modal title="Starting stream" onClose={onClose}>
+    <Modal title="Starting Stream" onClose={onClose}>
+      {!fatal && <div className="spinner big" aria-hidden="true" />}
       <ol className="progress" role="status">
         {STEPS.map((s, i) => (
           <li key={s.phase} className={i < at ? "done" : i === at ? "now" : ""}>

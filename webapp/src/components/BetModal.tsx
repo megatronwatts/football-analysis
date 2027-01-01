@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { coins, dayTime } from "@/lib/format";
+import { dayTime } from "@/lib/format";
+import { money } from "@/lib/money";
 import type { Bet } from "@/lib/types";
 import { Modal } from "./Modal";
 
@@ -42,8 +43,8 @@ export function BetBody({ bet, onClose }: { bet: Bet; onClose: () => void }) {
       </div>
       <p className="muted center small-text">{bet.stream}{bet.streamer ? ` · @${bet.streamer}` : ""} · {bet.game}</p>
       <dl className="facts">
-        <div><dt>Stake</dt><dd>🪙 {coins(bet.stake)}</dd></div>
-        <div><dt>{open ? "Potential return" : "Return"}</dt><dd>🪙 {coins(open ? bet.potential : bet.payout)}</dd></div>
+        <div><dt>Stake</dt><dd>{money(bet.stake, bet.currency)}</dd></div>
+        <div><dt>{open ? "Potential return" : "Return"}</dt><dd>{money(open ? bet.potential : bet.payout, bet.currency)}</dd></div>
         <div><dt>Placed</dt><dd>{dayTime(bet.placed_at)}</dd></div>
       </dl>
       <h3>Timeline</h3>

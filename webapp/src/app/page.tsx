@@ -370,11 +370,11 @@ export default function Landing() {
             <div className="lp-foot-cols">
               <div><h4>Quick Links</h4><a href="#for-streamers">For Streamers</a><a href="#how-it-works">How it works</a><a href="#live-games">Live games</a><a href="#rewards">Rewards</a></div>
               <div><h4>Help</h4><a href="#" title="Page not written yet">About us</a><a href="#faq">FAQ</a></div>
-              <div><h4>Legal</h4><a href="#" title="Page not written yet">Cookie policy</a><a href="#" title="Page not written yet">Terms of service</a></div>
+              <div><h4>Legal</h4><a href="#" title="Page not written yet">Cookie policy</a><Link href="/legal/terms">Terms of service</Link><Link href="/legal/responsible-gambling">Responsible gambling</Link></div>
             </div>
             <div className="lp-socials"><Social name="in" /><Social name="fb" /><Social name="ig" /><Social name="x" /></div>
             <div className="lp-age"><span>18+</span><p>Betting involves risk and can be addictive. Only bet money you can afford to lose. Responsible gambling</p></div>
-            <div className="lp-copy"><span>© 2026 FastBet. All rights reserved.</span><a href="#" title="Page not written yet">Privacy policy</a></div>
+            <div className="lp-copy"><span>© 2026 FastBet. All rights reserved.</span><Link href="/legal/privacy">Privacy policy</Link></div>
             <div className="lp-mark" aria-hidden="true">FASTBET</div>
           </div>
         </footer>

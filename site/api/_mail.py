@@ -18,6 +18,11 @@ import requests
 E = os.environ.get
 
 
+def ready():
+    """True when send() can deliver (or log) a message."""
+    return bool(E("RESEND_API_KEY") or E("SMTP_HOST") or E("DEV_LOG_EMAILS") == "1")
+
+
 def send(to, subject, text):
     sender = E("MAIL_FROM", "FastBet <onboarding@resend.dev>")
     if E("RESEND_API_KEY"):

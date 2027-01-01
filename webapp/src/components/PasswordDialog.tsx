@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { api, replaceToken } from "@/lib/api";
+import { Seal } from "./Icon";
 import { Modal } from "./Modal";
 
 export function PasswordDialog({ onClose }: { onClose: () => void }) {
@@ -29,7 +30,7 @@ export function PasswordDialog({ onClose }: { onClose: () => void }) {
     <Modal title={done ? "Successful" : "Change Password"} onClose={onClose}>
       {done ? (
         <>
-          <div className="badge-round ok" aria-hidden="true">✓</div>
+          <div className="center"><Seal tone="ok" /></div>
           <h3 className="center">Password Changed</h3>
           <p className="muted center">Your new password has been changed successfully. Your other devices were signed out.</p>
           <button className="btn primary block" onClick={onClose}>Done</button>

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Icon, PageHead } from "@/components/admin/ui";
 
 const SUPPORT = [
+  { href: "/admin/messages", icon: "mail", title: "Messages From Users", text: "What bettors and streamers sent to support." },
   { href: "/admin/help/guides", icon: "book", title: "Help Center", text: "Step-by-step guides for everyday admin tasks." },
   { href: "/admin/help/faqs", icon: "help", title: "FAQs", text: "Quick answers to common questions." },
   { href: "/admin/help/contact", icon: "mail", title: "Contact Engineering or Support", text: "Report a problem or ask for help." },

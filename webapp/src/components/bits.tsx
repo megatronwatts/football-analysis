@@ -2,12 +2,7 @@
 
 import { useState } from "react";
 import { Modal } from "./Modal";
-import { coins } from "@/lib/format";
 import type { BetStatus } from "@/lib/types";
-
-export const Coins = ({ n, sign }: { n: number; sign?: boolean }) => (
-  <span className="coins">🪙 {sign && n > 0 ? "+" : ""}{coins(n)}</span>
-);
 
 export function Avatar({ name, size = 36, ring }: { name: string; size?: number; ring?: string }) {
   return (

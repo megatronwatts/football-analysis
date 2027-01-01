@@ -265,11 +265,25 @@ def _deposit_event(provider_name, kind, ref, ev):
             if n != 1:
                 return "already_final"
             ledger.credit_deposit(t, dep["user_id"], int(dep["amount_kobo"]), dep["id"], provider_name)
+        _tell(dep["user_id"], "Wallet Topped up Successfully", f"{ledger.naira(int(dep['amount_kobo']))} added to your FastBet wallet via bank transfer")
         return "credited"
     if kind == "deposit.failed":
         db.run("UPDATE deposits SET status = 'failed', failure = ?, updated = ? WHERE id = ? AND status = 'pending'", ("provider reported failure", db.now(), dep["id"]))
         return "failed"
     return "ignored"
+
+
+def _tell(uid, title, body):
+    """In-app notice (and, if switched on, an email receipt) about money that moved. Never undoes the move if it fails."""
+    import _mail as mail
+    import _routes_bets as rb
+    try:
+        rb.notify(uid, "wallet", title, body, None, None, "wallet")
+        u = db.user_by_id(uid)
+        if u and rb.prefs_of(u)["email"].get("wallet"):
+            mail.send(u["email"], title, body + "\n\nYou can switch these emails off in Settings.")
+    except Exception as e:
+        print("wallet notice not sent:", type(e).__name__, flush=True)
 
 
 def _payout_event(provider_name, kind, ref, ev):
@@ -279,7 +293,16 @@ def _payout_event(provider_name, kind, ref, ev):
     if int(ev["amount_kobo"]) != int(w["amount_kobo"]):
         _flag(w["user_id"], f"Withdrawal {w['id']}: provider reported {ev['amount_kobo']}, expected {w['amount_kobo']}")
         return "amount_mismatch"
-    kobo = int(w["amount_kobo"])
+    out = _finish_payout(kind, w, int(w["amount_kobo"]))
+    amount = ledger.naira(int(w["amount_kobo"]))
+    if out == "paid":
+        _tell(w["user_id"], "Fund Withdrawn", f"{amount} has been sent from your FastBet wallet to {w['bank_name']} ****{w['account_last4']}")
+    elif out == "refunded":
+        _tell(w["user_id"], "Withdrawal Failed", f"Your bank declined the transfer. {amount} is back in your wallet")
+    return out
+
+
+def _finish_payout(kind, w, kobo):
     with db.transaction() as t:
         if kind == "payout.succeeded":
             _, n = t.execute("UPDATE withdrawals SET status = 'paid', updated = ? WHERE id = ? AND status = 'processing'", (db.now(), w["id"]))
@@ -371,6 +394,7 @@ def reject_withdrawal(wid, admin_id, reason):
         if n != 1:
             raise CashError("not_pending", f"This withdrawal is already {w['status']}.", 409)
         ledger.release_withdrawal(t, w["user_id"], int(w["amount_kobo"]), wid, "rejected: " + reason[:80], admin_id)
+    _tell(w["user_id"], "Withdrawal Not Approved", f"{reason[:120]}. {ledger.naira(int(w['amount_kobo']))} is back in your wallet")
     return db.one("SELECT * FROM withdrawals WHERE id = ?", (wid,))
 
 
@@ -421,6 +445,54 @@ def settle_bet(b, status, payout, note, detail=None):
         else:
             ledger.bet_void(t, b["user_id"], int(b["stake"]), b["id"], note)
     return True
+
+
+# ---- saved bank accounts (the number is sealed; only its last four digits are ever shown again) ---------------------------
+def bank_view(a):
+    return {"id": a["id"], "bank_name": a["bank_name"], "account_last4": a["account_last4"], "account_name": a["account_name"], "is_default": bool(a["is_default"])}
+
+
+def banks_of(uid):
+    return db.run("SELECT * FROM bank_accounts WHERE user_id = ? ORDER BY is_default DESC, created", (uid,))
+
+
+def add_bank(uid, code, name, number, holder, default=False):
+    require_enabled()
+    if not BANK_CODE_RE.match(code or "") or not ACCOUNT_RE.match(number or "") or not (holder or "").strip() or not (name or "").strip():
+        raise CashError("bad_bank_details", "Choose the bank, then enter a 10-digit account number and the account name.")
+    mine = banks_of(uid)
+    if len(mine) >= 5:
+        raise CashError("too_many_banks", "You can save five bank accounts. Remove one first.", 409)
+    if any(a["bank_code"] == code and sec.unseal(a["account_ref"], data_key()) == number for a in mine):
+        raise CashError("bank_exists", "That account is already saved.", 409)
+    first = default or not mine
+    bid = db.ordered_id()
+    with db.transaction() as t:
+        if first:
+            t.run("UPDATE bank_accounts SET is_default = 0 WHERE user_id = ?", (uid,))
+        t.run("INSERT INTO bank_accounts (id, user_id, bank_code, bank_name, account_last4, account_name, account_ref, is_default, created) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (bid, uid, code, name.strip()[:60], number[-4:], holder.strip()[:80], sec.seal(number, data_key()),
+                                                     1 if first else 0, db.now()))
+
+
+def own_bank(uid, bid):
+    a = db.one("SELECT * FROM bank_accounts WHERE id = ? AND user_id = ?", (bid, uid))
+    if not a:
+        raise CashError("not_found", "No such bank account.", 404)
+    return a
+
+
+def default_bank(uid, bid):
+    own_bank(uid, bid)
+    with db.transaction() as t:
+        t.run("UPDATE bank_accounts SET is_default = 0 WHERE user_id = ?", (uid,))
+        t.run("UPDATE bank_accounts SET is_default = 1 WHERE id = ?", (bid,))
+
+
+def remove_bank(uid, bid):
+    if own_bank(uid, bid)["is_default"] and len(banks_of(uid)) > 1:
+        raise CashError("default_bank", "Set another account as default before removing your current default account.", 409)
+    db.run("DELETE FROM bank_accounts WHERE id = ?", (bid,))
 
 
 # ---- views -------------------------------------------------------------------------------------------------------

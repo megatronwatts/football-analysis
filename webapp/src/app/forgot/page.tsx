@@ -26,7 +26,7 @@ export default function Forgot() {
   };
 
   return (
-    <SplitShell title={<>Your game.<br />Live and analysed.</>} blurb="Forgot your password? We will email you a link to choose a new one.">
+    <SplitShell title={<>The Game Decides.<br />You Just Bet.</>} blurb="Forgot your password? We will email you a link to choose a new one.">
       {sent ? (
         <div className="center">
           <div className="badge-round ok" aria-hidden="true">✓</div>

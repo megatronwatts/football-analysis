@@ -3,88 +3,102 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { Icon, type IconName } from "@/components/Icon";
 import { Logo } from "@/components/Logo";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { Avatar } from "@/components/bits";
 import { api, clearSession, getEmail, getToken } from "@/lib/api";
-import { coins } from "@/lib/format";
-import type { Notes } from "@/lib/types";
+import { money, MoneyProvider, useMoney } from "@/lib/money";
+import type { Me, Notes } from "@/lib/types";
 import { useWallet } from "@/lib/useWallet";
 
-const NAV = [
-  { href: "/dashboard", label: "Dashboard", icon: "⌂" },
-  { href: "/games", label: "Games", icon: "🎮" },
-  { href: "/bets", label: "My Bets", icon: "🧾" },
-  { href: "/leaderboard", label: "Leaderboard", icon: "🏆" },
-  { href: "/notifications", label: "Notifications", icon: "🔔", badge: true },
-  { href: "/settings", label: "Settings", icon: "⚙" },
+const NAV: { href: string; label: string; icon: IconName; badge?: boolean; desk?: boolean }[] = [
+  { href: "/dashboard", label: "Dashboard", icon: "home" },
+  { href: "/games", label: "Games", icon: "games" },
+  { href: "/bets", label: "My Bets", icon: "bets" },
+  { href: "/leaderboard", label: "Leaderboard", icon: "board" },
+  { href: "/notifications", label: "Notifications", icon: "bell", badge: true, desk: true }, // on phones the bell is in the top bar
+  { href: "/settings", label: "Settings", icon: "gear" },
 ];
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const path = usePathname();
   const [email, setEmail] = useState<string | null>(null);
-  const [unread, setUnread] = useState(0);
-  const { wallet } = useWallet();
-
   useEffect(() => {
-    if (!getToken()) router.replace("/login");
+    if (!getToken()) router.replace(window.location.search.includes("invite=") ? `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}` : "/login");
     else setEmail(getEmail());
   }, [router]);
+  if (email === null) return <div className="spinner page" aria-label="Loading" />;
+  return <MoneyProvider><Shell email={email}>{children}</Shell></MoneyProvider>;
+}
+
+function Shell({ email, children }: { email: string; children: React.ReactNode }) {
+  const router = useRouter();
+  const path = usePathname();
+  const [unread, setUnread] = useState(0);
+  const [handle, setHandle] = useState("");
+  const [small, setSmall] = useState(false);
+  const { status, naira } = useMoney();
+  const { wallet, balance, cur } = useWallet();
+
+  useEffect(() => {
+    setSmall(localStorage.getItem("fb_side") === "small");
+    api<Me>("/api/me").then((m) => setHandle(m.username)).catch(() => {});
+  }, []);
 
   // The unread count on the bell: checked on every page change and every 30 s (bets settle in the background).
   useEffect(() => {
-    if (email === null) return;
     const load = () => api<Notes>("/api/notifications?limit=1").then((n) => setUnread(n.unread.all)).catch(() => {});
     load();
     const t = setInterval(load, 30_000);
     window.addEventListener("fb:notes", load);
     return () => { clearInterval(t); window.removeEventListener("fb:notes", load); };
-  }, [email, path]);
+  }, [path]);
 
-  if (email === null) return <div className="spinner page" aria-label="Loading" />;
-
-  const logout = () => {
-    clearSession();
-    router.replace("/login");
-  };
+  const logout = () => { clearSession(); router.replace("/login"); };
+  const fold = () => { localStorage.setItem("fb_side", small ? "" : "small"); setSmall(!small); };
+  const shown = balance === null ? "…" : money(balance, cur, naira);
+  const badge = unread > 0 && <b className="dot-badge" aria-label={`${unread} unread`}>{unread > 99 ? "99+" : unread}</b>;
 
   return (
-    <div className="shell">
+    <div className={`shell ${small ? "small" : ""}`}>
       <header className="topbar">
         <Logo />
         <div className="row">
-          {wallet && <Link className="pill" href="/wallet" aria-label="Wallet">🪙 {coins(wallet.balance)}</Link>}
+          <Link className="wallet-pill" href="/wallet" aria-label={`Wallet, ${shown}`}>{shown}</Link>
           <ThemeToggle />
-          <button className="link danger" onClick={logout}>Logout</button>
+          <Link className="bell" href="/notifications" aria-label="Notifications"><Icon name="bell" />{badge}</Link>
         </div>
       </header>
       <nav className="sidebar" aria-label="Main">
-        <Logo />
+        <div className="side-head"><Logo /><button type="button" className="side-fold" onClick={fold} aria-label={small ? "Widen menu" : "Narrow menu"}><Icon name="panel" /></button></div>
         <ul>
           {NAV.map((n) => (
-            <li key={n.href}>
-              <Link href={n.href} aria-current={path.startsWith(n.href) ? "page" : undefined}>
-                <span aria-hidden="true">{n.icon}</span>{n.label}
-                {n.badge && unread > 0 && <b className="dot-badge" aria-label={`${unread} unread`}>{unread > 99 ? "99+" : unread}</b>}
+            <li key={n.href} className={n.desk ? "desk" : ""}>
+              <Link href={n.href} aria-current={path.startsWith(n.href) ? "page" : undefined} title={n.label}>
+                <Icon name={n.icon} /><span>{n.label}</span>{n.badge && badge}
               </Link>
             </li>
           ))}
         </ul>
         <div className="sidebar-foot">
           <div className="wallet-card">
-            <small className="muted">Wallet · play coins</small>
-            <b>🪙 {wallet ? coins(wallet.balance) : "…"}</b>
-            <Link className="btn primary small block" href="/wallet">{wallet?.can_claim ? "Get play coins" : "Open wallet"}</Link>
+            <small className="muted">Wallet{naira ? "" : " · play coins"}</small>
+            <b>{shown}</b>
+            <Link className="btn primary small block" href={naira ? "/wallet/deposit" : "/wallet"}>{naira ? "Add Funds" : wallet?.can_claim ? "Get play coins" : "Open wallet"}</Link>
           </div>
           <div className="account">
-            <div className="avatar" aria-hidden="true">{email.slice(0, 1).toUpperCase()}</div>
-            <span title={email}>{email}</span>
+            <Avatar name={handle || email} size={36} />
+            <span title={email}><b>{handle ? `@${handle}` : "…"}</b><small className="muted block-line">{email}</small></span>
             <ThemeToggle />
           </div>
-          <button className="link danger" onClick={logout}>Logout</button>
+          <button className="link danger logout" onClick={logout} aria-label="Logout"><Icon name="logout" /><span>Logout</span></button>
         </div>
       </nav>
-      <main className="content">{children}</main>
+      <main className="content">
+        {naira && status?.sandbox && <p className="test-bar" role="note"><b>Test mode.</b> Balances are test Naira: no real money is taken or paid out.</p>}
+        {children}
+      </main>
     </div>
   );
 }

@@ -2,89 +2,47 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Modal } from "@/components/Modal";
-import { TxRow } from "@/components/TxRow";
-import { api, ApiError } from "@/lib/api";
-import { coins, dayTime } from "@/lib/format";
-import type { WalletItem } from "@/lib/types";
-import { useWallet, walletChanged } from "@/lib/useWallet";
+import { CashTxRow, loadTx, type Tx } from "@/components/CashTx";
+import { Icon } from "@/components/Icon";
+import { PlayWallet } from "@/components/PlayWallet";
+import { money, useMoney } from "@/lib/money";
+import { useWallet } from "@/lib/useWallet";
 
 export default function WalletPage() {
-  const { wallet, reload } = useWallet();
-  const [items, setItems] = useState<WalletItem[] | null>(null);
+  const { naira } = useMoney();
+  return naira ? <NairaWallet /> : <PlayWallet />;
+}
+
+function NairaWallet() {
+  const { cash } = useWallet();
+  const [items, setItems] = useState<Tx[] | null>(null);
   const [shown, setShown] = useState(true);
-  const [claiming, setClaiming] = useState<"" | "working" | "done" | "early">("");
   const [error, setError] = useState("");
-
-  const loadTx = () => api<{ items: WalletItem[] }>("/api/wallet/transactions?limit=6").then((d) => setItems(d.items)).catch((e) => setError((e as Error).message));
-  useEffect(() => { loadTx(); }, []);
-
-  const claim = async () => {
-    setClaiming("working"); setError("");
-    try {
-      await api("/api/wallet/claim", { method: "POST" });
-      setClaiming("done");
-    } catch (e) {
-      if (e instanceof ApiError && e.code === "too_soon") setClaiming("early");
-      else { setError((e as Error).message); setClaiming(""); }
-    }
-    reload(); loadTx(); walletChanged();
-    window.dispatchEvent(new Event("fb:notes"));
-  };
-
+  useEffect(() => { loadTx().then(setItems).catch((e) => setError((e as Error).message)); }, []);
   return (
-    <div className="stack narrow">
-      <h1>Wallet</h1>
-      <section className="card balance">
-        <div className="row between">
-          <small className="muted">Available balance · play coins</small>
-          <button className="link muted" onClick={() => setShown(!shown)} aria-pressed={!shown} aria-label={shown ? "Hide balance" : "Show balance"}>
-            {shown ? "👁" : "🙈"}
-          </button>
-        </div>
-        <p className="big-number">🪙 {wallet ? (shown ? coins(wallet.balance) : "••••") : "…"}</p>
-        <small className="muted">Updated just now</small>
-        <div className="row wrap">
-          <button className="btn primary grow" onClick={claim} disabled={!wallet || claiming === "working"}>
-            {wallet?.can_claim ? `Get ${coins(wallet.claim_amount)} play coins` : "Get play coins"}
-          </button>
-          <Link className="btn grow" href="/games">Browse Live Games</Link>
-        </div>
-        {wallet && !wallet.can_claim && wallet.next_claim_at && (
-          <small className="muted">You can claim again {dayTime(wallet.next_claim_at)}.</small>
-        )}
-        <p className="notice small-text">
-          Play coins are for fun. They have no cash value, cannot be bought with money and cannot be withdrawn.
-        </p>
-      </section>
+    <div className="stack">
+      <h1 className="sr-only">Wallet</h1>
+      <div className="row between">
+        <div><small className="muted">Available balance</small>
+          <p className="big-number">{cash ? (shown ? money(cash.balance_kobo, "NGN", true) : "₦••••••") : "…"}</p><small className="muted">Updated just now</small></div>
+        <button className="link muted" onClick={() => setShown(!shown)} aria-pressed={!shown} aria-label={shown ? "Hide balance" : "Show balance"}><Icon name={shown ? "eye" : "eyeoff"} /></button>
+      </div>
+      {!!cash?.excluded_until && <p className="notice">You are on a break from betting until {new Date(cash.excluded_until * 1000).toLocaleDateString()}. Deposits and bets are paused.</p>}
+      <div className="wallet-actions">
+        <Link className="card" href="/wallet/deposit"><Icon name="deposit" size={18} /><b>Deposit Funds</b></Link>
+        <Link className="card" href="/wallet/withdraw"><Icon name="withdraw" size={18} /><b>Withdraw Funds</b></Link>
+      </div>
+      <div className="row between"><h2>Recent Transactions</h2><Link className="link" href="/wallet/transactions">See all</Link></div>
       {error && <p className="error" role="alert">{error}</p>}
-
-      <section className="stack">
-        <div className="row between">
-          <h2>Recent Transactions</h2>
-          <Link className="link" href="/wallet/transactions">See all →</Link>
-        </div>
-        {items === null ? <div className="spinner" aria-label="Loading" /> : items.length === 0
-          ? <p className="muted">No transactions yet.</p>
-          : <ul className="plain tx-list">{items.map((t) => <TxRow key={t.id} tx={t} />)}</ul>}
-      </section>
-
-      {claiming === "done" && (
-        <Modal title="Play coins" onClose={() => setClaiming("")}>
-          <div className="badge-round ok" aria-hidden="true">✓</div>
-          <h3 className="center">Play coins added</h3>
-          <p className="muted center">They are in your wallet now. Come back tomorrow for more.</p>
-          <button className="btn primary block" onClick={() => setClaiming("")}>Back to wallet</button>
-        </Modal>
-      )}
-      {claiming === "early" && (
-        <Modal title="Play coins" onClose={() => setClaiming("")}>
-          <div className="badge-round warn" aria-hidden="true">!</div>
-          <h3 className="center">Already claimed</h3>
-          <p className="muted center">You can claim play coins once a day. Try again later.</p>
-          <button className="btn primary block" onClick={() => setClaiming("")}>OK</button>
-        </Modal>
-      )}
+      {items === null ? (error ? null : <div className="spinner" aria-label="Loading" />) : items.length === 0 ? <NoTx />
+        : <ul className="plain tx-list">{items.slice(0, 6).map((t) => <CashTxRow key={t.id} t={t} />)}</ul>}
     </div>
+  );
+}
+
+function NoTx() {
+  return (
+    <section className="center empty"><Icon name="search" size={44} /><h2>No Transaction</h2>
+      <p className="muted">Your deposits, withdrawals and bets show here.</p><Link className="btn primary" href="/games">Browse Live Games</Link></section>
   );
 }

@@ -1,4 +1,5 @@
-import { coins, clock, dayTime, signed } from "@/lib/format";
+import { clock, dayTime } from "@/lib/format";
+import { money, moneySigned } from "@/lib/money";
 import type { Bet } from "@/lib/types";
 import { StatusTag } from "./bits";
 
@@ -20,9 +21,9 @@ export function BetCard({ bet, onOpen, compact }: { bet: Bet; onOpen?: () => voi
       <p>{bet.pick_label}{bet.status === "lost" && " · Lost"}{bet.status === "void" && " · Refunded"}</p>
       <dl className="bet-figures">
         <div><dd>{bet.odds.toFixed(2)}</dd><dt>Odds</dt></div>
-        <div><dd>🪙 {coins(bet.stake)}</dd><dt>Stake</dt></div>
+        <div><dd>{money(bet.stake, bet.currency)}</dd><dt>Stake</dt></div>
         <div>
-          <dd className={tone}>{open ? `🪙 ${coins(bet.potential)}` : bet.status === "void" ? "—" : `🪙 ${signed(ret)}`}</dd>
+          <dd className={tone}>{open ? money(bet.potential, bet.currency) : bet.status === "void" ? "—" : moneySigned(ret, bet.currency)}</dd>
           <dt>{open ? "Potential return" : "Return"}</dt>
         </div>
         <div>

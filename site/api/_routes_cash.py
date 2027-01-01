@@ -15,6 +15,7 @@ from fastapi import Depends, Header, HTTPException, Request
 import _cash as cash
 import _ledger as ledger
 import _payments as pay
+import _security as sec
 import _store as db
 
 E = os.environ.get
@@ -57,6 +58,7 @@ def setup(app, d):
     def cash_status():
         provider = E("PAYMENT_PROVIDER", "sandbox")
         return {"enabled": cash.enabled(), "currency": "NGN", "provider": provider, "sandbox": provider == "sandbox",
+                "test_deposits": provider == "sandbox" and E("SANDBOX_AUTOCOMPLETE") == "1",
                 "min_deposit_kobo": cash.MIN_DEPOSIT, "max_deposit_kobo": cash.MAX_DEPOSIT,
                 "min_withdrawal_kobo": cash.MIN_WITHDRAWAL, "min_stake_kobo": cash.MIN_STAKE, "max_stake_kobo": cash.MAX_STAKE}
 
@@ -86,7 +88,40 @@ def setup(app, d):
         body = await request.json()
         throttle(user, "deposit")
         row, replayed = guarded(cash.create_deposit, user["id"], amount(body), idempotency_key)
-        return {**cash.deposit_view(row), "replayed": replayed}
+        return {**cash.deposit_view(row), "replayed": replayed, "transfer": guarded(lambda: pay.get_provider(row["provider"]).transfer_details(row))}
+
+    @app.get("/api/cash/deposits/{dep_id}")
+    def one_deposit(dep_id: str, user=me):
+        r = db.one("SELECT * FROM deposits WHERE id = ? AND user_id = ?", (dep_id, user["id"]))
+        if not r:
+            raise HTTPException(404, "no such deposit")
+        return cash.deposit_view(r)
+
+    # ---- saved bank accounts ----
+    def banks(user):
+        return {"items": [cash.bank_view(a) for a in cash.banks_of(user["id"])]}
+
+    @app.get("/api/cash/banks")
+    def my_banks(user=me):
+        return banks(user)
+
+    @app.post("/api/cash/banks")
+    async def new_bank(request: Request, user=me):
+        body = await request.json()
+        throttle(user, "bank")
+        guarded(cash.add_bank, user["id"], str(body.get("bank_code", "")), str(body.get("bank_name", "")), str(body.get("account_number", "")),
+                str(body.get("account_name", "")), bool(body.get("default")))
+        return banks(user)
+
+    @app.put("/api/cash/banks/{bank_id}/default")
+    def set_default_bank(bank_id: str, user=me):
+        guarded(cash.default_bank, user["id"], bank_id)
+        return banks(user)
+
+    @app.delete("/api/cash/banks/{bank_id}")
+    def delete_bank(bank_id: str, user=me):
+        guarded(cash.remove_bank, user["id"], bank_id)
+        return banks(user)
 
     @app.get("/api/cash/deposits")
     def my_deposits(user=me):
@@ -97,6 +132,10 @@ def setup(app, d):
     async def new_withdrawal(request: Request, user=me, idempotency_key: str = Header("")):
         body = await request.json()
         throttle(user, "withdraw")
+        if body.get("bank_id"):                                     # a saved account: its number never goes back to the browser
+            a = guarded(cash.own_bank, user["id"], str(body["bank_id"]))
+            body = {**body, "bank_code": a["bank_code"], "bank_name": a["bank_name"], "account_name": a["account_name"],
+                    "account_number": sec.unseal(a["account_ref"], cash.data_key())}
         row, replayed = guarded(cash.request_withdrawal, user["id"], amount(body), str(body.get("bank_code", "")),
                                 str(body.get("bank_name", "")), str(body.get("account_number", "")),
                                 str(body.get("account_name", "")), idempotency_key)

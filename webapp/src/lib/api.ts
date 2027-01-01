@@ -40,7 +40,7 @@ export function replaceToken(token: string) {
   store.setItem(TOKEN, token);
 }
 
-export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T>(path: string, init: { method?: string; body?: unknown; key?: string } = {}): Promise<T> {
   const token = getToken();
   let res: Response;
   try {
@@ -49,6 +49,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
       headers: {
         "Content-Type": "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init.key ? { "Idempotency-Key": init.key } : {}),
       },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
     });

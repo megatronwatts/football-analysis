@@ -861,6 +861,21 @@ def setup(app, d):
         audit(a, "support_message", "support", sid, {"topic": topic}, client_ip(request))
         return {"id": sid}
 
+    @app.get("/api/admin/messages")
+    def user_messages(a=Depends(need("read"))):
+        """What bettors and streamers sent from Help -> Contact Support, open ones first."""
+        rows = db.run("SELECT m.*, u.username, u.name, u.email FROM user_messages m LEFT JOIN users u ON u.id = m.user_id "
+                      "ORDER BY CASE WHEN m.status = 'open' THEN 0 ELSE 1 END, m.created DESC LIMIT 200")
+        return {"items": [{"id": r["id"], "topic": r["topic"], "body": r["body"], "status": r["status"], "created": r["created"],
+                           "username": r["username"] or "", "email": r["email"] or ""} for r in rows]}
+
+    @app.post("/api/admin/messages/{mid}/close")
+    def close_message(mid: str, request: Request, a=Depends(need("users.suspend"))):
+        if not db.run("UPDATE user_messages SET status = 'closed' WHERE id = ? AND status = 'open' RETURNING id", (mid,)):
+            raise HTTPException(404, "no such open message")
+        audit(a, "message_closed", "message", mid, {}, client_ip(request))
+        return {"ok": True}
+
     @app.post("/api/admin/notes")
     async def admin_note(request: Request, a=Depends(current_admin)):
         body = await request.json()

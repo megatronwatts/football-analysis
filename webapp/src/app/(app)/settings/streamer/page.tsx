@@ -2,11 +2,15 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { GameTags, WhoCanWatch } from "@/components/Choice";
 import { Modal } from "@/components/Modal";
 import { BOX } from "@/components/Logo";
+import { ShareLink } from "@/components/ShareLink";
+import { Switch } from "@/components/Switch";
 import { api } from "@/lib/api";
-import { GAME_NAMES, type Device, type Prefs } from "@/lib/types";
+import type { Device, StreamStats } from "@/lib/types";
 import { useBoxes } from "@/lib/useBoxes";
+import { usePrefs } from "@/lib/usePrefs";
 
 function ManageDialog({ box, onClose, onGone }: { box: Device; onClose: () => void; onGone: () => void }) {
   const [confirm, setConfirm] = useState(false);
@@ -55,19 +59,15 @@ function ManageDialog({ box, onClose, onGone }: { box: Device; onClose: () => vo
 
 export default function StreamerSettings() {
   const { boxes, error: boxError, reload } = useBoxes(false);
-  const [p, setP] = useState<Prefs | null>(null);
-  const [error, setError] = useState("");
+  const { prefs: p, set, error } = usePrefs();
   const [managing, setManaging] = useState<Device | null>(null);
-  useEffect(() => { api<Prefs>("/api/me/prefs").then(setP).catch((e) => setError((e as Error).message)); }, []);
-
-  const toggle = async (g: string) => {
-    if (!p) return;
-    const has = p.interests.includes(g);
-    const next = has ? p.interests.filter((x) => x !== g) : [...p.interests, g];
-    if (next.length === 0) return setError("Select at least one game.");
-    setError(""); setP({ ...p, interests: next });
-    try { setP(await api<Prefs>("/api/me/prefs", { method: "PUT", body: { interests: next } })); }
-    catch (e) { setP(p); setError((e as Error).message); }
+  const [invite, setInvite] = useState("");
+  const [reset, setReset] = useState(false);
+  const [problem, setProblem] = useState("");
+  useEffect(() => { api<StreamStats>("/api/me/streaming").then((s) => setInvite(s.invite)).catch((e) => setProblem((e as Error).message)); }, []);
+  const renew = async () => {
+    try { setInvite((await api<{ invite: string }>("/api/me/invite/reset", { method: "POST" })).invite); setProblem(""); } catch (e) { setProblem((e as Error).message); }
+    setReset(false);
   };
 
   return (
@@ -92,18 +92,20 @@ export default function StreamerSettings() {
         ))}
         {boxes && boxes.length > 0 && <Link className="link" href="/devices">All my {BOX}es</Link>}
       </section>
-      <section className="card">
-        <h2>Interests</h2>
-        <h3>Games You Play</h3>
-        <p className="muted small-text">Bettors see this as the game tag on your channel and on the leaderboard filter. Select at least one.</p>
-        {error && <p className="error" role="alert">{error}</p>}
-        <div className="chips wrap" role="group" aria-label="Games you play">
-          {GAME_NAMES.map((g) => (
-            <button key={g} className={`chip ${p?.interests.includes(g) ? "on" : ""}`} aria-pressed={!!p?.interests.includes(g)} disabled={!p} onClick={() => toggle(g)}>{g}</button>
-          ))}
-        </div>
-        <p className="muted small-text">The first game you select is the one bets on your stream are filed under. Auto-start and live reactions are not available yet.</p>
-      </section>
+      {(error || problem) && <p className="error" role="alert">{error || problem}</p>}
+      {p && <>
+        <section className="card"><h2>Games You Play</h2>
+          <p className="muted small-text">Bettors see these as filter tags on your channel. Select at least one. The first one is what bets on your stream are filed under, unless you pick another when you go live.</p>
+          <GameTags value={p.interests} min={1} onChange={(interests) => set({ interests })} /></section>
+        <section className="card"><h2>Who Can Watch</h2><WhoCanWatch value={p.visibility} onChange={(visibility) => set({ visibility })} />
+          {p.visibility === "invite" && invite && boxes?.map((b) => <ShareLink key={b.id} url={`${window.location.origin}/games/${encodeURIComponent(b.id)}?invite=${invite}`} text="Watch my game live on FastBet" label={`Invite Link${boxes.length > 1 ? ` for ${b.name || b.id}` : ""}`} />)}
+          {p.visibility === "invite" && invite && <button type="button" className="link" onClick={() => setReset(true)}>Make a new link</button>}</section>
+        <section className="card"><h2>Stream Preferences</h2>
+          <Switch label="Auto-start" hint={`Start streaming by itself when ${BOX} connects.`} checked={p.auto_start} onChange={(auto_start) => set({ auto_start })} />
+          <Switch label="Live Reactions" hint="Show reactions from bettors over your stream." checked={p.reactions} onChange={(reactions) => set({ reactions })} /></section>
+      </>}
+      {reset && <Modal title="Make a New Link" onClose={() => setReset(false)}><p className="muted">The old link stops working, and everybody who used it has to be invited again.</p>
+        <div className="row"><button className="btn block" onClick={() => setReset(false)}>Cancel</button><button className="btn primary block" onClick={renew}>Yes, Make a New Link</button></div></Modal>}
       {managing && <ManageDialog box={managing} onClose={() => setManaging(null)} onGone={() => { setManaging(null); reload(); }} />}
     </>
   );

@@ -48,6 +48,10 @@ class SandboxProvider:
         base = E("WEB_URL", "http://localhost:3001").rstrip("/")
         return {"provider_ref": ref, "checkout_url": f"{base}/sandbox-pay?ref={ref}"}
 
+    def transfer_details(self, deposit):
+        """The account the bettor sends the money to. This one is made up: there is nothing to pay into in the sandbox."""
+        return {"bank_name": "Test Bank (no real money)", "account_number": "0000000000", "account_name": "FastBet Test", "reference": deposit["provider_ref"][-8:].upper()}
+
     def sign(self, raw):
         return hmac.new(self.secret.encode(), raw, hashlib.sha256).hexdigest()
 
@@ -78,7 +82,7 @@ class PaystackProvider:
     def _no(self, *a, **k):
         raise NotConfigured("the Paystack provider is not implemented in this build")
 
-    create_deposit = verify_webhook = payout = _no
+    create_deposit = verify_webhook = payout = transfer_details = _no
 
 
 PROVIDERS = {"sandbox": SandboxProvider, "paystack": PaystackProvider}

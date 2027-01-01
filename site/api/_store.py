@@ -22,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _schema_cash import MIGRATIONS_CASH, SCHEMA_CASH  # noqa: E402
+from _schema_stream import MIGRATIONS_STREAM, OWNED, SCHEMA_STREAM
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 SQLITE_PATH = os.environ.get("SQLITE_PATH", str(Path(__file__).resolve().parent.parent / "local.db"))
@@ -73,8 +74,8 @@ MIGRATIONS = [
     "CREATE UNIQUE INDEX IF NOT EXISTS users_username ON users(username)",
 ]
 
-SCHEMA += SCHEMA_CASH
-MIGRATIONS += MIGRATIONS_CASH
+SCHEMA += SCHEMA_CASH + SCHEMA_STREAM
+MIGRATIONS += MIGRATIONS_CASH + MIGRATIONS_STREAM
 
 _lock = threading.RLock()          # re-entrant: a stray db.run() inside transaction() joins it instead of deadlocking
 _conn = None
@@ -322,6 +323,8 @@ def delete_user(uid):
     for t in ("wallet_entries", "bets", "notifications", "matches"):
         col = "owner_id" if t == "matches" else "user_id"
         run(f"DELETE FROM {t} WHERE {col} = ?", (uid,))
+    for t, col in OWNED:
+        run(f"DELETE FROM {t} WHERE {col} = ?", (uid,))
     run("DELETE FROM users WHERE id = ?", (uid,))
 
 
@@ -423,38 +426,38 @@ def settle_bet(bid, status, payout, note, detail=None):
     return bool(rows)
 
 
-def device_bet_totals(did, since):
+def device_bet_totals(did, since, currency="PLAY"):
     r = one("SELECT COALESCE(SUM(stake), 0) AS wagered, COUNT(*) AS bets, COUNT(DISTINCT user_id) AS bettors "
-            "FROM bets WHERE device_id = ? AND placed_at >= ? AND status <> 'void' AND currency = 'PLAY'", (did, since))
+            "FROM bets WHERE device_id = ? AND placed_at >= ? AND status <> 'void' AND currency = ?", (did, since, currency))
     return {"wagered": int(r["wagered"]), "bets": int(r["bets"]), "bettors": int(r["bettors"])}
 
 
-def recent_bets_for_device(did, since, limit=6):
+def recent_bets_for_device(did, since, limit=6, currency="PLAY"):
     return run("SELECT b.*, u.username, u.name, u.email FROM bets b JOIN users u ON u.id = b.user_id "
-               "WHERE b.device_id = ? AND b.placed_at >= ? ORDER BY b.placed_at DESC, b.id DESC LIMIT ?", (did, since, limit))
+               "WHERE b.device_id = ? AND b.placed_at >= ? AND b.currency = ? ORDER BY b.placed_at DESC, b.id DESC LIMIT ?", (did, since, currency, limit))
 
 
 def device_bettors(did):
     return [r["user_id"] for r in run("SELECT DISTINCT user_id FROM bets WHERE device_id = ?", (did,))]
 
 
-def leaderboard_rows(since=0, until=None, game=None):
+def leaderboard_rows(since=0, until=None, game=None, currency="PLAY"):
     """One row per bettor with a settled (won or lost) bet in the window. Ranked by total won, then wagered."""
-    sql = ("SELECT b.user_id AS user_id, u.username AS username, u.name AS name, u.email AS email, "
+    sql = ("SELECT b.user_id AS user_id, u.username AS username, u.name AS name, u.email AS email, u.prefs AS prefs, "
            "SUM(b.stake) AS wagered, SUM(CASE WHEN b.status = 'won' THEN b.payout ELSE 0 END) AS won, "
            "COUNT(*) AS settled, SUM(CASE WHEN b.status = 'won' THEN 1 ELSE 0 END) AS wins, "
            "MAX(CASE WHEN b.status = 'won' THEN b.odds ELSE 0 END) AS best_odds, "
            "MAX(CASE WHEN b.status = 'won' THEN b.payout - b.stake ELSE 0 END) AS biggest_win "
            "FROM bets b JOIN users u ON u.id = b.user_id "
-           "WHERE b.status IN ('won', 'lost') AND b.currency = 'PLAY' AND b.settled_at >= ? AND u.deactivated = 0")
-    args = [since]
+           "WHERE b.status IN ('won', 'lost') AND b.currency = ? AND b.settled_at >= ? AND u.deactivated = 0")
+    args = [currency, since]
     if until:
         sql += " AND b.settled_at <= ?"
         args.append(until)
     if game:
         sql += " AND b.game = ?"
         args.append(game)
-    sql += " GROUP BY b.user_id, u.username, u.name, u.email ORDER BY won DESC, wagered DESC, b.user_id"
+    sql += " GROUP BY b.user_id, u.username, u.name, u.email, u.prefs ORDER BY won DESC, wagered DESC, b.user_id"
     return run(sql, args)
 
 

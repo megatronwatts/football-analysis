@@ -31,14 +31,19 @@ DAILY_COINS = int(os.environ.get("DAILY_COINS", "1000"))
 DAILY_HOURS = float(os.environ.get("DAILY_HOURS", "24"))
 MIN_STAKE, MAX_STAKE = 10, 50_000
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
-CATEGORY = {"bets": ["bet_won", "bet_lost", "bet_void", "rank_up"], "games": ["game_live"], "wallet": ["wallet"]}
+CATEGORY = {"bets": ["bet_won", "bet_lost", "bet_void", "rank_up"], "games": ["game_live", "reminder"], "wallet": ["wallet"]}
 KIND_CATEGORY = {k: c for c, ks in CATEGORY.items() for k in ks}
 VOID_AFTER_SECONDS = 300          # an open bet on a game that is no longer live is refunded after this
 
 DEFAULT_PREFS = {
-    "push": {"bet_settled": True, "wallet": True, "game_live": True, "rank": True},
-    "email": {"bet_settled": False},
+    "push": {"bet_settled": True, "wallet": True, "game_live": True, "rank": True, "reminder": True},
+    "email": {"bet_settled": False, "wallet": False},
     "sound": True, "haptics": True, "language": "en", "interests": ["Football"],
+    # bettor: games to suggest, the slip's starting amount (naira or play coins), a review step, being seen on the leaderboard
+    "watch": [], "default_stake": 1000, "confirm_bet": False, "public_profile": True,
+    # streamer: who can watch, planning ahead, going live when the box connects, reactions over the picture
+    "visibility": "public", "schedule_ahead": False, "auto_start": False, "reactions": True, "stream_setup": False, "stream_game": "",
+    "invite_v": 1, "role": "", "email_2fa": False,
 }
 
 
@@ -89,9 +94,12 @@ def display_of(u):
 
 def game_of(dev):
     try:
-        interests = json.loads(dev.get("owner_prefs") or "{}").get("interests") or []
+        p = json.loads(dev.get("owner_prefs") or "{}")
     except ValueError:
-        interests = []
+        p = {}
+    if p.get("stream_game") in GAMES:                 # chosen when they pressed Go Live
+        return p["stream_game"]
+    interests = p.get("interests") or []
     return interests[0] if interests else "Football"
 
 
@@ -217,8 +225,8 @@ def void_open_bets(did, why="The game ended before this bet could be decided."):
 def notify_went_live(dev):
     """Tell the people who have bet on this streamer before that the game is on again."""
     streamer = handle_of(dev)
-    for uid in db.device_bettors(dev["id"]):
-        if uid == dev.get("owner_id") or db.notification_exists(uid, "game_live", dev["id"], db.now() - 1800):
+    for uid in set(db.device_bettors(dev["id"])) | set(rs.reminded_about(dev.get("owner_id"))):
+        if uid == dev.get("owner_id") or not rs.may_watch(dev, {"id": uid}) or db.notification_exists(uid, "game_live", dev["id"], db.now() - 1800):
             continue
         notify(uid, "game_live", f"@{streamer} Just Went Live", f"{game_of(dev)} · tap to watch and bet", None, dev["id"], "game_live")
 
@@ -278,10 +286,10 @@ def day_start():
     return int(time.time()) - (t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec)
 
 
-def board_row(r, rank):
+def board_row(r, rank, currency="PLAY"):
     won, settled = int(r["won"]), int(r["settled"])
     return {"rank": rank, "username": handle_of(r), "name": (r.get("name") or "").strip() or handle_of(r),
-            "wagered": int(r["wagered"]), "won": won, "tier": odds.tier(won),
+            "wagered": int(r["wagered"]), "won": won, "tier": odds.tier(won // 100 if currency == "NGN" else won),
             "win_rate": round(100 * int(r["wins"]) / settled) if settled else 0}
 
 
@@ -339,37 +347,46 @@ def setup(app, d):
              "amount": r["amount"], "created": r["created"], "status": "Completed", "ref": r["ref"]} for r in rows]}
 
     # ---------------- games ----------------
-    def game_card(dev, state):
+    def game_card(dev, state, currency="PLAY"):
         sc = (state or {}).get("score") or [0, 0]
-        tot = db.device_bet_totals(dev["id"], dev.get("live_since", 0))
+        tot = db.device_bet_totals(dev["id"], dev.get("live_since", 0), currency)
         return {"device_id": dev["id"], "name": dev["name"], "streamer": handle_of(dev), "game": game_of(dev),
                 "score": [sc[0], sc[1]], "minute": (state or {}).get("minute") or (state or {}).get("clock"),
                 "stream_live": bool((state or {}).get("stream_live")), "betting_open": odds.market_state(state)[0],
-                "bets": tot["bets"], "bettors": tot["bettors"], "wagered": tot["wagered"]}
+                "bets": tot["bets"], "bettors": tot["bettors"], "wagered": tot["wagered"], "viewers": rs.watching(dev["id"]),
+                "invite_only": rs.owner_prefs(dev)["visibility"] == "invite", "since": dev.get("live_since", 0),
+                "home": ((state or {}).get("home_team") or {}).get("name"), "away": ((state or {}).get("away_team") or {}).get("name")}
+
+    def money(currency):
+        return "NGN" if currency.upper() == "NGN" else "PLAY"
 
     @app.get("/api/games")
-    def games(user=me):
-        """Every game that is live right now (any streamer's), with its score."""
-        devs = [x for x in db.live_devices() if d.worker_base(x)]
+    def games(currency: str = "PLAY", user=me):
+        """Every game that is live right now (any streamer's) and that this user may watch, with its score."""
+        devs = [x for x in db.live_devices() if d.worker_base(x) and rs.may_watch(x, user)]
         with ThreadPoolExecutor(max_workers=8) as ex:
             states = list(ex.map(fetch_state, devs))
-        return {"games": [game_card(x, s) for x, s in zip(devs, states) if s and s.get("ready", True)]}
+        return {"games": [game_card(x, s, money(currency)) for x, s in zip(devs, states) if s and s.get("ready", True)]}
 
-    def live_device(did):
+    def live_device(did, user, invite=""):
         dev = db.device_with_owner(did)
         if not dev or not dev.get("owner_id"):
             raise HTTPException(404, "no such game")
+        if not rs.may_watch(dev, user, invite):
+            raise HTTPException(403, {"code": "invite_only", "message": "This stream is only for people the streamer invited. Ask them for their link."})
         return dev
 
     @app.get("/api/games/{device_id}")
-    def game(device_id: str, user=me):
-        dev = live_device(device_id)
+    def game(device_id: str, currency: str = "PLAY", invite: str = "", user=me):
+        dev = live_device(device_id, user, invite)
         ensure_wallet(user["id"])
         refresh_device(dev)
         live = is_live(dev)
         base = d.worker_base(dev) if live else None
         state = fetch_state(dev) if base else None
-        out = game_card(dev, state)
+        if live and dev["owner_id"] != user["id"]:
+            rs.saw(dev, user["id"])
+        out = game_card(dev, state, money(currency))
         out.update(live=live, status="ready" if state else ("starting" if live else "offline"), own=dev["owner_id"] == user["id"],
                    markets=odds.markets(state), balance=db.wallet_balance(user["id"]),
                    my_open=[bet_view(b, dev, state) for b in db.bets_of(user["id"], "open") if b["device_id"] == dev["id"]],
@@ -383,17 +400,17 @@ def setup(app, d):
 
     @app.get("/api/games/{device_id}/markets")
     def game_markets(device_id: str, user=me):
-        dev = live_device(device_id)
+        dev = live_device(device_id, user)
         state = fetch_state(dev) if is_live(dev) else None
         return {"markets": odds.markets(state), "score": ((state or {}).get("score") or [0, 0]),
                 "minute": (state or {}).get("minute"), "betting_open": odds.market_state(state)[0]}
 
     @app.get("/api/games/{device_id}/activity")
-    def game_activity(device_id: str, user=me):
-        dev = live_device(device_id)
+    def game_activity(device_id: str, currency: str = "PLAY", user=me):
+        dev = live_device(device_id, user)
         since = dev.get("live_since", 0)
-        recent = db.recent_bets_for_device(dev["id"], since)
-        return {**db.device_bet_totals(dev["id"], since),
+        recent = db.recent_bets_for_device(dev["id"], since, currency=money(currency))
+        return {**db.device_bet_totals(dev["id"], since, money(currency)), **rs.social(dev), "viewers": rs.watching(dev["id"]),
                 "recent": [{"username": handle_of(r), "stake": r["stake"], "pick_label": pick_label(r),
                             "market_title": market_title(r), "placed_at": r["placed_at"]} for r in recent]}
 
@@ -413,7 +430,7 @@ def setup(app, d):
                 raise HTTPException(400, {"code": "bad_stake", "message": "That stake is outside the allowed range."})
         elif not MIN_STAKE <= stake <= MAX_STAKE:
             raise HTTPException(400, f"stakes run from {fmt(MIN_STAKE)} to {fmt(MAX_STAKE)} play coins")
-        dev = live_device(device_id)
+        dev = live_device(device_id, user)
         if dev["owner_id"] == user["id"]:
             raise HTTPException(403, {"code": "own_game", "message": "You can't bet on your own stream."})
         state = fetch_state(dev, max_age=0) if is_live(dev) else None      # always the live picture: never price from a cached one
@@ -451,12 +468,14 @@ def setup(app, d):
 
     # ---------------- my bets ----------------
     @app.get("/api/bets")
-    def my_bets(status: str = "all", since: int = 0, until: int = 0, user=me):
+    def my_bets(status: str = "all", since: int = 0, until: int = 0, currency: str = "", user=me):
         for did in {b["device_id"] for b in db.bets_of(user["id"], "open")}:
             dev = db.device_with_owner(did)
             if dev:
                 refresh_device(dev)
         rows = db.bets_of(user["id"], None, since, until or None)
+        if currency:
+            rows = [b for b in rows if (b.get("currency") or "PLAY") == money(currency)]
         devs, states = {}, {}
         for b in rows:
             if b["device_id"] not in devs:
@@ -506,26 +525,29 @@ def setup(app, d):
 
     # ---------------- leaderboard ----------------
     @app.get("/api/leaderboard")
-    def leaderboard(period: str = "all", game: str = "", since: int = 0, until: int = 0, page: int = 1, per_page: int = 12, user=me):
+    def leaderboard(period: str = "all", game: str = "", since: int = 0, until: int = 0, page: int = 1, per_page: int = 12,
+                    currency: str = "PLAY", user=me):
         lo, hi = window(period, since, until or None)
-        rows = db.leaderboard_rows(lo, hi, game if game in GAMES else None)
-        ranked = [board_row(r, i + 1) for i, r in enumerate(rows)]
+        rows = [r for r in db.leaderboard_rows(lo, hi, game if game in GAMES else None, money(currency))
+                if r["user_id"] == user["id"] or prefs_of(r)["public_profile"]]
+        ranked = [board_row(r, i + 1, money(currency)) for i, r in enumerate(rows)]
         per_page = min(max(per_page, 1), 50)
         page = max(page, 1)
-        mine = next((board_row(r, i + 1) for i, r in enumerate(rows) if r["user_id"] == user["id"]), None)
+        mine = next((board_row(r, i + 1, money(currency)) for i, r in enumerate(rows) if r["user_id"] == user["id"]), None)
         return {"podium": ranked[:3], "rows": ranked[(page - 1) * per_page: page * per_page], "total": len(ranked),
                 "page": page, "per_page": per_page, "me": mine, "me_username": ensure_username(user)}
 
     @app.get("/api/leaderboard/users/{username}")
-    def bettor(username: str, user=me):
+    def bettor(username: str, currency: str = "PLAY", user=me):
         u = db.user_by_username(username) if USERNAME_RE.match(username) else None
-        if not u or u.get("deactivated"):
+        if not u or u.get("deactivated") or (u["id"] != user["id"] and not prefs_of(u)["public_profile"]):
             raise HTTPException(404, "no such bettor")
-        rows = db.leaderboard_rows()
+        cur = money(currency)
+        rows = [r for r in db.leaderboard_rows(currency=cur) if r["user_id"] == u["id"] or prefs_of(r)["public_profile"]]
         mine = next(((i + 1, r) for i, r in enumerate(rows) if r["user_id"] == u["id"]), None)
-        wk = db.leaderboard_rows(week_start())
+        wk = [r for r in db.leaderboard_rows(week_start(), currency=cur) if r["user_id"] == u["id"] or prefs_of(r)["public_profile"]]
         wk_rank = next((i + 1 for i, r in enumerate(wk) if r["user_id"] == u["id"]), None)
-        all_bets = db.bets_of(u["id"], None, 0, None, 1000)
+        all_bets = [b for b in db.bets_of(u["id"], None, 0, None, 1000) if (b.get("currency") or "PLAY") == cur]
         row = mine[1] if mine else None
         settled = [b for b in all_bets if b["status"] in ("won", "lost")]
         recent = []
@@ -533,7 +555,7 @@ def setup(app, d):
             dev = db.device_with_owner(b["device_id"])
             recent.append(bet_view(b, dev))
         return {"username": handle_of(u), "name": display_of(u), "bio": u.get("bio", ""),
-                "tier": odds.tier(int(row["won"])) if row else "Bronze", "rank": mine[0] if mine else None, "week_rank": wk_rank,
+                "tier": odds.tier(int(row["won"]) // (100 if cur == "NGN" else 1)) if row else "Bronze", "rank": mine[0] if mine else None, "week_rank": wk_rank,
                 "total_won": int(row["won"]) if row else 0,
                 "win_rate": round(100 * int(row["wins"]) / int(row["settled"])) if row and int(row["settled"]) else 0,
                 "bets_placed": sum(1 for b in all_bets if b["status"] != "void"),
@@ -543,6 +565,7 @@ def setup(app, d):
     # ---------------- notifications ----------------
     @app.get("/api/notifications")
     def notifications(category: str = "all", limit: int = 100, user=me):
+        rs.due_reminders(user["id"])
         kinds = CATEGORY.get(category)
         rows = db.notifications_of(user["id"], kinds, min(max(limit, 1), 200))
         unread = db.unread_by_kind(user["id"])
@@ -579,9 +602,20 @@ def setup(app, d):
             for k, v in (body.get(grp) or {}).items():
                 if k in p[grp]:
                     p[grp][k] = bool(v)
-        for k in ("sound", "haptics"):
+        for k in ("sound", "haptics", "confirm_bet", "public_profile", "schedule_ahead", "auto_start", "reactions", "stream_setup"):
             if k in body:
                 p[k] = bool(body[k])
+        if "watch" in body:
+            p["watch"] = [g for g in GAMES if g in (body["watch"] or [])]
+        if body.get("visibility") in ("public", "invite"):
+            p["visibility"] = body["visibility"]
+        if body.get("role") in ("bettor", "streamer"):
+            p["role"] = body["role"]
+        if "default_stake" in body:
+            try:
+                p["default_stake"] = min(max(int(body["default_stake"]), 1), 500_000)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "enter a whole number")
         if "interests" in body:
             picks = [g for g in GAMES if g in (body["interests"] or [])]
             if not picks:
@@ -600,12 +634,12 @@ def setup(app, d):
         salt = sec.new_salt()
         db.set_password(user["id"], salt, sec.hash_secret(new, salt))
         db.bump_epoch(user["id"])                               # every other device is signed out
-        return d.session_for(db.user_by_id(user["id"]))
+        return d.session_for(db.user_by_id(user["id"]), request)
 
     @app.post("/api/me/logout-others")
-    def logout_others(user=me):
+    def logout_others(request: Request, user=me):
         db.bump_epoch(user["id"])
-        return d.session_for(db.user_by_id(user["id"]))
+        return d.session_for(db.user_by_id(user["id"]), request)
 
     def code_hash(code):
         return hashlib.sha256((d.session_secret + "email:" + code).encode()).hexdigest()[:20]
@@ -645,12 +679,21 @@ def setup(app, d):
         if db.user_by_email(p["email"]):
             raise HTTPException(409, "an account with this email already exists")
         db.set_email(user["id"], p["email"])
+        db.run("UPDATE users SET email_verified = 1 WHERE id = ?", (user["id"],))
         return {"email": p["email"]}
+
+    def note_reason(user, what, body):
+        """Why somebody leaves (optional), kept with the support messages."""
+        why = str(body.get("reason", "")).strip()[:200]
+        if why:
+            db.run("INSERT INTO user_messages (id, user_id, topic, body, status, created) VALUES (?, ?, ?, ?, 'closed', ?)",
+                   (db.ordered_id(), user["id"], what, why, db.now()))
 
     @app.post("/api/me/deactivate")
     async def deactivate(request: Request, user=me):
         body = await request.json()
         check_password(user, body.get("password"))
+        note_reason(user, "Deactivated", body)
         db.set_deactivated(user["id"], True)
         db.bump_epoch(user["id"])
         return {"ok": True}
@@ -663,3 +706,6 @@ def setup(app, d):
             raise HTTPException(409, "end your live stream first")
         db.delete_user(user["id"])
         return {"ok": True}
+
+
+import _routes_stream as rs  # noqa: E402  (at the end: it imports this module)

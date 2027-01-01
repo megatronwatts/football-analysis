@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { BoxBluetooth } from "@/components/BoxBluetooth";
+import { BoxBluetooth, Halo } from "@/components/BoxBluetooth";
 import { BOX } from "@/components/Logo";
 import { SplitShell } from "@/components/SplitShell";
 import { api, getToken } from "@/lib/api";
@@ -41,6 +41,7 @@ export default function Setup() {
   const [restored, setRestored] = useState(false);
   const [bluetooth, setBluetooth] = useState(false);
   const [way, setWay] = useState<"bluetooth" | "hotspot">("hotspot");
+  const [dash, setDash] = useState(2);
   const started = useRef(false);   // effects run twice in development; the URL codes can only be read once
 
   useEffect(() => {
@@ -126,10 +127,10 @@ export default function Setup() {
 
   return (
     <SplitShell
-      title={<>Set up your<br />{BOX}</>}
-      blurb="A one-time setup. Connect your box to start streaming your matches."
-      step={step}
-      steps={3}
+      title={<>Set up your<br />{BOX}™</>}
+      blurb="A one-time setup. Connect your device to get started as a streamer on FastBet."
+      step={step === 1 ? 1 : step === 3 ? 5 : way === "bluetooth" ? dash : 4}
+      steps={5}
     >
       {step === 1 && (
         <>
@@ -152,68 +153,62 @@ export default function Setup() {
         </>
       )}
 
-      {step === 2 && (
+      {step === 2 && way === "bluetooth" && (
+        <BoxBluetooth id={id.trim()} code={code.trim()} name={name.trim()} onDash={setDash}
+          onDone={toWaiting} onHotspot={() => setWay("hotspot")} onBack={() => setStep(1)} />
+      )}
+
+      {step === 2 && way === "hotspot" && (
         <>
-          <h2>Connect your {BOX} to Wi-Fi</h2>
-          <p className="muted">
-            {BOX} <b>{name || id}</b> is on your account. Now give it your home Wi-Fi.
-          </p>
-          {way === "bluetooth" ? (
-            <>
-              <BoxBluetooth id={id.trim()} code={code.trim()} onDone={toWaiting} />
-              <p className="switch"><button className="link" onClick={() => setWay("hotspot")}>Bluetooth not working? Use the box’s own Wi-Fi</button></p>
-            </>
-          ) : (
-            <>
-              {!bluetooth && (
-                <div className="notice" role="status">
-                  This browser cannot use Bluetooth (no iPhone browser can). Use the steps below, or open this page in Chrome on
-                  an Android phone or a computer.
-                </div>
-              )}
-              <ol className="steps">
-                <li>Plug the box into power and wait about two minutes.</li>
-                <li>
-                  In your phone’s Wi-Fi settings, join the network whose name starts with <b>FastBox-</b>. For a new box the password
-                  is <b>fastbox-setup</b>. If the box was set up before, it is the secret on the label.
-                </li>
-                <li>The box’s setup page opens by itself (or go to <b>http://10.42.0.1</b>). Enter the label’s codes if it asks, then choose your home Wi-Fi.</li>
-                <li>Rejoin your normal Wi-Fi, then come back to this page. It remembers where you were.</li>
-              </ol>
-              <button className="btn primary block" onClick={toWaiting}>I’ve connected it</button>
-              {bluetooth && <p className="switch"><button className="link" onClick={() => setWay("bluetooth")}>Use Bluetooth instead</button></p>}
-            </>
+          <Halo icon="wifi" tone="idle" />
+          <h2>Connect {BOX}™ to Wi-Fi</h2>
+          <p className="muted">{BOX}™ <b>{name || id}</b> is on your account. It makes its own Wi-Fi network for set-up.</p>
+          {!bluetooth && (
+            <div className="notice" role="status">
+              This browser cannot use Bluetooth (no iPhone browser can). Use the steps below, or open this page in Chrome on
+              an Android phone or a computer.
+            </div>
           )}
+          <ol className="steps">
+            <li>Plug the box into power and wait about two minutes.</li>
+            <li>
+              In your phone’s Wi-Fi settings, join the network whose name starts with <b>FastBox-</b>. For a new box the password
+              is <b>fastbox-setup</b>. If the box was set up before, it is the secret on the label.
+            </li>
+            <li>The box’s setup page opens by itself (or go to <b>http://10.42.0.1</b>). Enter the label’s codes if it asks, then choose your home Wi-Fi.</li>
+            <li>Rejoin your normal Wi-Fi, then come back to this page. It remembers where you were.</li>
+          </ol>
+          <div className="setup-actions">
+            <button className="btn primary" onClick={toWaiting}>I’ve Connected It</button>
+            {bluetooth && <button className="btn" onClick={() => setWay("bluetooth")}>Use Bluetooth Instead</button>}
+          </div>
           <p className="switch"><button className="link" onClick={() => setStep(1)}>Claim a different box</button></p>
         </>
       )}
 
       {step === 3 && !needsHelp && (
-        <div className="center">
-          <div className={online ? "badge-round ok" : "spinner"} aria-hidden="true">{online ? "✓" : ""}</div>
-          <h2>{online ? `Your ${BOX} is online` : `Waiting for your ${BOX}…`}</h2>
+        <>
+          <Halo icon={online ? "check" : "wifi"} tone={online ? "ok" : "busy"} />
+          <h2>{online ? `${BOX}™ is Online!` : `Waiting for Your ${BOX}™…`}</h2>
           <p className="muted" role="status">
-            {online ? (signal ? "It sees your console’s picture. Press Go live on the dashboard to start a match."
-              : "Switch your console on and plug it into the box. Then press Go live on the dashboard.")
+            {online ? (signal ? "Your device is connected and sees your console. Go live from the dashboard when you are ready to play."
+              : "Your device is connected and ready. Switch your console on and plug it into the box, then go live from the dashboard.")
               : "Keep the box plugged in. It reports in as soon as it is on your Wi-Fi."}
           </p>
-          {online
-            ? <Link className="btn primary block" href="/dashboard" onClick={finish}>Go to dashboard</Link>
-            : (
-              <>
-                <Link className="btn block" href="/dashboard" onClick={finish}>Do this later</Link>
-                <button className="link" onClick={() => setStep(2)}>Back to Wi-Fi steps</button>
-              </>
-            )}
-        </div>
+          <div className="setup-actions">
+            <Link className={`btn ${online ? "primary" : ""}`} href={online ? "/setup/stream" : "/dashboard"} onClick={finish}>{online ? "Continue" : "Do This Later"}</Link>
+            {!online && <button className="btn" onClick={() => setStep(2)}>Back to Wi-Fi Steps</button>}
+          </div>
+        </>
       )}
 
       {needsHelp && (
-        <div>
-          <div className="badge-round warn" aria-hidden="true">!</div>
-          <h2 className="center">No {BOX} found yet</h2>
-          <p className="muted center">It has not reported in for {Math.floor(waited / 60)} min. Check these, then try again.</p>
+        <>
+          <Halo icon="wifi" tone="bad" />
+          <h2>No {BOX}™ Found Yet</h2>
+          <p className="muted">It has not reported in for {Math.floor(waited / 60)} min. Check these, then try again.</p>
           <div className="notice" role="status">
+            <b>Check Your Setup</b>
             <ul>
               <li>The box has power and its light is on. Give it a full minute after plugging in.</li>
               <li>The Wi-Fi password was typed right. A wrong password is the usual cause; redo the Wi-Fi steps to check.</li>
@@ -221,12 +216,12 @@ export default function Setup() {
               <li>Your router is 2.4 GHz capable. Some boxes cannot join 5 GHz-only networks.</li>
             </ul>
           </div>
-          <button className="btn primary block" onClick={() => { setOnline(false); setAttempt((n) => n + 1); }}>Try again</button>
-          <p className="switch">
-            <button className="link" onClick={() => setStep(2)}>Redo the Wi-Fi steps</button>
-            {" · "}<Link href="/dashboard" onClick={finish}>Do this later</Link>
-          </p>
-        </div>
+          <div className="setup-actions">
+            <button className="btn primary" onClick={() => { setOnline(false); setAttempt((n) => n + 1); }}>Try Again</button>
+            <button className="btn" onClick={() => setStep(2)}>Redo the Wi-Fi Steps</button>
+          </div>
+          <p className="switch"><Link href="/dashboard" onClick={finish}>Do this later</Link></p>
+        </>
       )}
     </SplitShell>
   );

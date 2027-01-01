@@ -2,7 +2,7 @@ export type Team = "home" | "away";
 
 /** online: the box reported in within the last minute; signal: it sees a picture; live: Go Live is on. */
 export interface Device { id: string; name: string; pod_id: string | null; created: number; online: boolean; signal: boolean; live: boolean }
-export interface Me { email: string; name: string; username: string; bio: string; devices: Device[] }
+export interface Me { email: string; name: string; username: string; bio: string; email_verified?: boolean; mail_ready?: boolean; devices: Device[] }
 
 export type BoxStatus = "none" | "stopped" | "starting" | "ready";
 
@@ -107,6 +107,7 @@ export interface WalletItem { id: string; kind: string; label: string; note: str
 export interface GameCard {
   device_id: string; name: string; streamer: string; game: string; score: [number, number]; minute: string | null;
   stream_live: boolean; betting_open: boolean; bets: number; bettors: number; wagered: number;
+  viewers?: number; invite_only?: boolean; since?: number; home?: string | null; away?: string | null;
 }
 export interface MarketOption { pick: string; label: string; odds: number }
 export interface MarketOffer { title: string; open: boolean; reason: string; options: MarketOption[] }
@@ -114,7 +115,7 @@ export type Markets = Record<Market, MarketOffer>;
 
 export interface Bet {
   id: string; device_id: string; game: string; market: Market; market_title: string; pick: string; pick_label: string;
-  odds: number; stake: number; status: BetStatus; potential: number; payout: number; placed_at: number; settled_at: number | null;
+  odds: number; stake: number; currency?: string; status: BetStatus; potential: number; payout: number; placed_at: number; settled_at: number | null;
   minute_at_bet: string | null; note: string; stream: string; streamer: string | null;
   live?: { score: [number, number]; minute: string | null };
   timeline?: { label: string; at?: number; tone: "ok" | "warn" | "bad" | "muted"; note: string }[];
@@ -127,7 +128,26 @@ export interface GameDetail extends GameCard {
 export interface Activity {
   wagered: number; bets: number; bettors: number;
   recent: { username: string; stake: number; pick_label: string; market_title: string; placed_at: number }[];
+  viewers?: number; reactions_on?: boolean; reactions?: Record<Team, Record<Emoji, number>>;
+  comments?: { id: string; username: string; body: string; created: number }[];
 }
+export type Emoji = "fire" | "love" | "clap" | "zap" | "wow";
+export const EMOJI: [Emoji, string, string][] = [["fire", "🔥", "Fire"], ["love", "❤️", "Love"], ["clap", "👏", "Clap"], ["zap", "⚡", "Electric"], ["wow", "🤩", "Wow"]];
+
+export type Visibility = "public" | "invite";
+export interface Schedule { id: string; game: string; starts_at: number; visibility: Visibility; interested: number; reminded: boolean; own: boolean; streamer: string }
+export interface StreamStats { streams: number; viewers: number; most_played: string | null; invite: string }
+export interface StreamSummary { duration: number; peak_viewers: number; play: { wagered: number }; cash: { wagered: number } }
+
+// ---- Naira wallet (every amount in kobo) ----
+export interface CashWallet {
+  balance_kobo: number; kyc: string; age_confirmed: boolean; excluded_until: number | null; withdrawn_kobo: number; kyc_free_withdrawal_kobo: number;
+  limits: { daily_deposit_kobo: number; weekly_deposit_kobo: number; daily_stake_kobo: number | null; pending: Record<string, number> | null; pending_effective: number | null };
+}
+export interface Deposit { id: string; amount_kobo: number; status: "pending" | "succeeded" | "failed"; created: number; checkout_url?: string;
+  transfer?: { bank_name: string; account_number: string; account_name: string; reference: string } }
+export interface Withdrawal { id: string; amount_kobo: number; status: "pending" | "processing" | "paid" | "rejected" | "failed"; bank_name: string; account_last4: string; account_name: string; reason: string; created: number }
+export interface BankAccount { id: string; bank_name: string; account_last4: string; account_name: string; is_default: boolean }
 export interface BetsResponse {
   summary: { wagered: number; won: number; win_rate: number };
   counts: { all: number; settled: number; active: number };
@@ -149,8 +169,11 @@ export interface Note {
 export interface Notes { unread: Record<"all" | NoteCategory, number>; items: Note[] }
 
 export interface Prefs {
-  push: { bet_settled: boolean; wallet: boolean; game_live: boolean; rank: boolean };
-  email: { bet_settled: boolean };
+  push: { bet_settled: boolean; wallet: boolean; game_live: boolean; rank: boolean; reminder: boolean };
+  email: { bet_settled: boolean; wallet: boolean };
   sound: boolean; haptics: boolean; language: string; interests: string[];
+  watch: string[]; default_stake: number; confirm_bet: boolean; public_profile: boolean;
+  visibility: Visibility; schedule_ahead: boolean; auto_start: boolean; reactions: boolean; stream_setup: boolean; stream_game: string;
+  role: "" | "bettor" | "streamer"; email_2fa: boolean;
 }
 export const GAME_NAMES = ["Football", "Basketball", "Tennis", "Car Racing", "WWE/Fighting", "Volleyball"];

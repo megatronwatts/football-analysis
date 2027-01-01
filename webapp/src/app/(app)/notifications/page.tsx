@@ -5,23 +5,26 @@ import { useCallback, useEffect, useState } from "react";
 import { BetBody } from "@/components/BetModal";
 import { Modal } from "@/components/Modal";
 import { api } from "@/lib/api";
-import { ago, coins, dayTime, groupByDay, signed } from "@/lib/format";
+import { ago, dayTime, groupByDay } from "@/lib/format";
+import { money, moneySigned, useMoney } from "@/lib/money";
 import type { Bet, GameDetail, Note, NoteCategory, Notes } from "@/lib/types";
 
 type Tab = "all" | NoteCategory;
 const TABS: [Tab, string][] = [["all", "All"], ["bets", "Bets"], ["games", "Games"], ["wallet", "Wallet"]];
-const ICON: Record<string, string> = { bet_won: "🏆", bet_lost: "💸", bet_void: "↩", game_live: "📡", rank_up: "🏅", wallet: "🪙" };
-const ACTION: Record<string, string> = { bet_won: "View Bet", bet_lost: "View Bet", bet_void: "View Bet", game_live: "Join Now", rank_up: "View Rank", wallet: "Open Wallet" };
+const ICON: Record<string, string> = { bet_won: "🏆", bet_lost: "💸", bet_void: "↩", game_live: "📡", rank_up: "🏅", wallet: "👛", reminder: "⏰" };
+const ACTION: Record<string, string> = { bet_won: "View Bet", bet_lost: "View Bet", bet_void: "View Bet", game_live: "Join Now", rank_up: "View Rank", wallet: "Open Wallet", reminder: "Watch Game" };
 
 function Detail({ note, onClose }: { note: Note; onClose: () => void }) {
+  const { cur } = useMoney();
+  const isGame = note.kind === "game_live" || note.kind === "reminder";
   const [bet, setBet] = useState<Bet | null>(null);
   const [game, setGame] = useState<GameDetail | null>(null);
   const [error, setError] = useState("");
   const isBet = note.kind.startsWith("bet_");
   useEffect(() => {
     if (isBet && note.ref) api<Bet>(`/api/bets/${note.ref}`).then(setBet).catch((e) => setError((e as Error).message));
-    if (note.kind === "game_live" && note.ref) api<GameDetail>(`/api/games/${encodeURIComponent(note.ref)}`).then(setGame).catch((e) => setError((e as Error).message));
-  }, [note, isBet]);
+    if (isGame && note.ref) api<GameDetail>(`/api/games/${encodeURIComponent(note.ref)}?currency=${cur}`).then(setGame).catch((e) => setError((e as Error).message));
+  }, [note, isBet, isGame, cur]);
 
   const [from, to] = (note.ref ?? "").split(">");
   return (
@@ -30,18 +33,18 @@ function Detail({ note, onClose }: { note: Note; onClose: () => void }) {
       {isBet && !bet && !error && <div className="spinner" aria-label="Loading" />}
       {isBet && bet && <BetBody bet={bet} onClose={onClose} />}
 
-      {note.kind === "game_live" && (
+      {isGame && (
         <>
-          <div className="bet-hero live"><span className="hero-icon" aria-hidden="true">📡</span><b>{note.title}</b><span>{note.body}</span></div>
+          <div className="bet-hero live"><span className="hero-icon" aria-hidden="true">{ICON[note.kind]}</span><b>{note.title}</b><span>{note.body}</span></div>
           {game && (
             <>
               <div className="bet-score"><span>Home</span><b>{game.score[0]} — {game.score[1]}</b><span>Away</span></div>
               <dl className="facts">
-                <div><dt>Total wagered</dt><dd>🪙 {coins(game.wagered)}</dd></div>
+                <div><dt>Total wagered</dt><dd>{money(game.wagered, cur)}</dd></div>
                 <div><dt>Bets placed</dt><dd>{game.bets}</dd></div>
                 <div><dt>Bettors</dt><dd>{game.bettors}</dd></div>
               </dl>
-              {!game.live && <p className="muted center">This game has ended.</p>}
+              {!game.live && <p className="muted center">{note.kind === "reminder" && Date.now() / 1000 - note.created < 3600 ? "The stream has not started yet." : "This game has ended."}</p>}
             </>
           )}
           <div className="row">
@@ -68,7 +71,7 @@ function Detail({ note, onClose }: { note: Note; onClose: () => void }) {
 
       {note.kind === "wallet" && (
         <>
-          <div className="bet-hero won"><span className="hero-icon" aria-hidden="true">🪙</span><b>{note.title}</b><span>{note.body}</span></div>
+          <div className="bet-hero won"><span className="hero-icon" aria-hidden="true">👛</span><b>{note.title}</b><span>{note.body}</span></div>
           <div className="row">
             <button className="btn block" onClick={onClose}>Done</button>
             <Link className="btn primary block" href="/wallet" onClick={onClose}>Open Wallet</Link>
@@ -134,7 +137,7 @@ export default function Notifications() {
                 <small className="muted">{ago(n.created)}</small>
               </span>
               <span className="note-side">
-                {n.amount !== null && <b className={n.amount > 0 ? "won-text" : "lost-text"}>🪙 {signed(n.amount)}</b>}
+                {n.amount !== null && <b className={n.amount > 0 ? "won-text" : "lost-text"}>{moneySigned(n.amount)}</b>}
                 <span className="link">{ACTION[n.kind] ?? "View"}</span>
               </span>
             </button>
